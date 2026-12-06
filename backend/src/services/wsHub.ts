@@ -1,0 +1,516 @@
+import { Server as HttpServer, IncomingMessage } from 'http';
+import crypto from 'crypto';
+import jwt from 'jsonwebtoken';
+import { CallDataSource, CallDirection, CallState, DeviceStatus } from '@prisma/client';
+import { RawData, WebSocket, WebSocketServer } from 'ws';
+import { env } from '../config/env';
+import { prisma } from '../db/prisma';
+import { normalizeIndianPhone } from './phone.service';
+
+interface ConnectedDeviceSocket {
+  socket: WebSocket;
+  deviceId: string;
+  userId: string;
+  deviceName: string;
+  batteryLevel?: number | null;
+  networkType?: string | null;
+  lastSeenAt: Date;
+}
+
+const clientSocketsByUser = new Map<string, Set<WebSocket>>();
+const deviceSocketsById = new Map<string, ConnectedDeviceSocket>();
+
+export function hashDeviceToken(token: string): string {
+  return crypto.createHash('sha256').update(token).digest('hex');
+}
+
+function sendJson(ws: WebSocket, event: Record<string, unknown>) {
+  if (ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify(event));
+  }
+}
+
+export function broadcastToUserClients(userId: string, event: Record<string, unknown>) {
+  const sockets = clientSocketsByUser.get(userId);
+  if (!sockets) return;
+  for (const ws of sockets) {
+    sendJson(ws, event);
+  }
+}
+
+export function getConnectedDeviceForUser(userId: string, preferredDeviceId?: string | null): ConnectedDeviceSocket | null {
+  if (preferredDeviceId) {
+    const preferred = deviceSocketsById.get(preferredDeviceId);
+    if (preferred && preferred.userId === userId && preferred.socket.readyState === WebSocket.OPEN) {
+      return preferred;
+    }
+  }
+  let latest: ConnectedDeviceSocket | null = null;
+  for (const conn of deviceSocketsById.values()) {
+    if (conn.userId === userId && conn.socket.readyState === WebSocket.OPEN) {
+      if (!latest || conn.lastSeenAt > latest.lastSeenAt) {
+        latest = conn;
+      }
+    }
+  }
+  return latest;
+}
+
+export function isDeviceLive(deviceId: string): boolean {
+  const conn = deviceSocketsById.get(deviceId);
+  return Boolean(conn && conn.socket.readyState === WebSocket.OPEN);
+}
+
+export function disconnectDeviceSocket(deviceId: string, reason = 'Device unpaired') {
+  const conn = deviceSocketsById.get(deviceId);
+  if (conn) {
+    try {
+      conn.socket.close(4001, reason);
+    } catch {
+      // ignore close errors
+    }
+    deviceSocketsById.delete(deviceId);
+  }
+}
+
+export function dispatchCallToConnectedDevice(params: {
+  userId: string;
+  preferredDeviceId?: string | null;
+  callRequestId: string;
+  leadId?: string | null;
+  leadName: string;
+  phoneNumber: string;
+  displayPhone: string;
+  courseInterest?: string | null;
+  leadStatus?: string | null;
+}): { dispatched: boolean; deviceId?: string; deviceName?: string } {
+  const conn = getConnectedDeviceForUser(params.userId, params.preferredDeviceId);
+  if (!conn) {
+    return { dispatched: false };
+  }
+
+  sendJson(conn.socket, {
+    type: 'CALL_DISPATCH',
+    payload: {
+      callRequestId: params.callRequestId,
+      leadId: params.leadId ?? null,
+      leadName: params.leadName,
+      phoneNumber: params.phoneNumber,
+      displayPhone: params.displayPhone,
+      courseInterest: params.courseInterest ?? null,
+      leadStatus: params.leadStatus ?? null,
+      timestamp: new Date().toISOString(),
+    },
+  });
+
+  return {
+    dispatched: true,
+    deviceId: conn.deviceId,
+    deviceName: conn.deviceName,
+  };
+}
+
+function mapIncomingCallState(rawState?: string): CallState | null {
+  if (!rawState) return null;
+  const upper = rawState.toUpperCase();
+  if (upper === 'OFFHOOK_ACTIVE' || upper === 'OFFHOOK' || upper === 'ANSWERED') return CallState.ANSWERED;
+  if (upper === 'ENDED' || upper === 'COMPLETED') return CallState.COMPLETED;
+  if (upper === 'DIALER_OPENED' || upper === 'RECEIVED_BY_PHONE') return CallState.DIALER_OPENED;
+  if (upper === 'RINGING') return CallState.RINGING;
+  if (upper === 'INITIATED') return CallState.INITIATED;
+  if (upper === 'MISSED') return CallState.MISSED;
+  if (upper === 'REJECTED') return CallState.REJECTED;
+  if (upper === 'FAILED') return CallState.FAILED;
+  return null;
+}
+
+function extractToken(req: IncomingMessage, urlObj: URL): string | null {
+  const queryToken = urlObj.searchParams.get('token')?.trim();
+  if (queryToken) return queryToken;
+  const auth = req.headers.authorization;
+  if (auth && auth.startsWith('Bearer ')) {
+    return auth.slice(7).trim();
+  }
+  return null;
+}
+
+async function handleDeviceMessage(conn: ConnectedDeviceSocket, raw: string) {
+  let parsed: { type?: string; payload?: Record<string, unknown> };
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return;
+  }
+
+  const type = String(parsed.type || '').toUpperCase();
+  const payload = parsed.payload ?? {};
+
+  if (type === 'HEARTBEAT' || type === 'PING') {
+    conn.lastSeenAt = new Date();
+    const battery = typeof payload.batteryLevel === 'number' ? payload.batteryLevel : conn.batteryLevel;
+    const networkType = typeof payload.networkType === 'string' ? payload.networkType : conn.networkType;
+    conn.batteryLevel = battery ?? null;
+    conn.networkType = networkType ?? null;
+
+    await prisma.device.update({
+      where: { id: conn.deviceId },
+      data: {
+        status: DeviceStatus.CONNECTED,
+        lastSeenAt: conn.lastSeenAt,
+        ...(battery !== undefined ? { batteryLevel: battery } : {}),
+        ...(networkType !== undefined ? { networkType } : {}),
+        ...(payload.permissions ? { permissionsJson: payload.permissions as object } : {}),
+      },
+    });
+
+    sendJson(conn.socket, { type: 'HEARTBEAT_ACK', timestamp: conn.lastSeenAt.toISOString() });
+    broadcastToUserClients(conn.userId, {
+      type: 'DEVICE_STATUS',
+      payload: {
+        deviceId: conn.deviceId,
+        deviceName: conn.deviceName,
+        status: DeviceStatus.CONNECTED,
+        batteryLevel: conn.batteryLevel,
+        networkType: conn.networkType,
+        lastSeenAt: conn.lastSeenAt.toISOString(),
+      },
+    });
+    return;
+  }
+
+  if (type === 'CALL_ACK') {
+    const callRequestId = typeof payload.callRequestId === 'string' ? payload.callRequestId : '';
+    const ackStatus = typeof payload.status === 'string' ? payload.status : 'DIALER_OPENED';
+    if (!callRequestId) return;
+
+    const mapped = mapIncomingCallState(ackStatus) ?? CallState.DIALER_OPENED;
+    await prisma.callLog.updateMany({
+      where: { id: callRequestId, dataSource: { not: CallDataSource.ANDROID_CALL_LOG } },
+      data: {
+        state: mapped,
+        dataSource: CallDataSource.TELEPHONY_CALLBACK,
+      },
+    });
+
+    broadcastToUserClients(conn.userId, {
+      type: 'CALL_STATE_UPDATE',
+      payload: {
+        callRequestId,
+        deviceId: conn.deviceId,
+        state: mapped,
+        ackStatus,
+        reason: payload.reason ?? null,
+        source: 'DIAL_INTENT',
+        timestamp: new Date().toISOString(),
+      },
+    });
+    return;
+  }
+
+  if (type === 'CALL_STATE_UPDATE') {
+    const callRequestId = typeof payload.callRequestId === 'string' ? payload.callRequestId : '';
+    const mapped = mapIncomingCallState(typeof payload.state === 'string' ? payload.state : '');
+    if (!callRequestId || !mapped) return;
+
+    const endedAt =
+      mapped === CallState.COMPLETED || mapped === CallState.FAILED || mapped === CallState.REJECTED
+        ? new Date()
+        : undefined;
+    const durationSeconds =
+      typeof payload.durationSeconds === 'number' && payload.durationSeconds >= 0
+        ? Math.round(payload.durationSeconds)
+        : undefined;
+
+    await prisma.callLog.updateMany({
+      where: { id: callRequestId, dataSource: { not: CallDataSource.ANDROID_CALL_LOG } },
+      data: {
+        state: mapped,
+        dataSource: CallDataSource.TELEPHONY_CALLBACK,
+        ...(endedAt ? { endedAt } : {}),
+        ...(durationSeconds !== undefined ? { durationSeconds } : {}),
+      },
+    });
+
+    broadcastToUserClients(conn.userId, {
+      type: 'CALL_STATE_UPDATE',
+      payload: {
+        callRequestId,
+        deviceId: conn.deviceId,
+        state: mapped,
+        durationSeconds: payload.durationSeconds ?? null,
+        source: payload.source ?? 'TELEPHONY_CALLBACK',
+        timestamp: payload.timestamp ?? new Date().toISOString(),
+      },
+    });
+    return;
+  }
+
+  if (type === 'CALL_LOG_SYNC') {
+    const callRequestId = typeof payload.callRequestId === 'string' ? payload.callRequestId : undefined;
+    const rawPhone = typeof payload.phoneNumber === 'string' ? payload.phoneNumber : '';
+    const normRes = normalizeIndianPhone(rawPhone);
+    const normalizedPhone = normRes.normalized ?? rawPhone.replace(/\s+/g, '');
+    const durationSeconds =
+      typeof payload.durationSeconds === 'number' ? Math.max(0, Math.round(payload.durationSeconds)) : 0;
+    const startedAt = payload.startedAt ? new Date(String(payload.startedAt)) : new Date();
+    const endedAt = payload.endedAt
+      ? new Date(String(payload.endedAt))
+      : new Date(startedAt.getTime() + durationSeconds * 1000);
+    const direction =
+      String(payload.direction || '').toUpperCase() === 'INCOMING'
+        ? CallDirection.INCOMING
+        : CallDirection.OUTGOING;
+    const state =
+      mapIncomingCallState(typeof payload.status === 'string' ? payload.status : undefined) ??
+      (durationSeconds > 0 ? CallState.COMPLETED : CallState.MISSED);
+    const simSlot = typeof payload.simSlot === 'number' ? payload.simSlot : null;
+    const externalCallId = typeof payload.externalCallId === 'string' ? payload.externalCallId : null;
+
+    let syncedCallLog = null;
+    if (callRequestId) {
+      const existing = await prisma.callLog.findUnique({ where: { id: callRequestId } });
+      if (existing) {
+        syncedCallLog = await prisma.callLog.update({
+          where: { id: callRequestId },
+          data: {
+            state,
+            direction,
+            dataSource: CallDataSource.ANDROID_CALL_LOG,
+            startedAt,
+            endedAt,
+            durationSeconds,
+            simSlot,
+            externalCallId,
+          },
+        });
+      }
+    }
+
+    if (!syncedCallLog && normalizedPhone) {
+      const matchedLead = await prisma.lead.findFirst({
+        where: { normalizedPhone },
+        select: { id: true },
+      });
+
+      syncedCallLog = await prisma.callLog.create({
+        data: {
+          leadId: matchedLead?.id ?? null,
+          userId: conn.userId,
+          deviceId: conn.deviceId,
+          phoneNumber: rawPhone || normalizedPhone,
+          normalizedPhone,
+          direction,
+          state,
+          dataSource: CallDataSource.ANDROID_CALL_LOG,
+          startedAt,
+          endedAt,
+          durationSeconds,
+          simSlot,
+          externalCallId,
+        },
+      });
+    }
+
+    if (syncedCallLog) {
+      broadcastToUserClients(conn.userId, {
+        type: 'CALL_LOG_SYNCED',
+        payload: {
+          callRequestId: syncedCallLog.id,
+          leadId: syncedCallLog.leadId,
+          deviceId: conn.deviceId,
+          state: syncedCallLog.state,
+          durationSeconds: syncedCallLog.durationSeconds,
+          dataSource: syncedCallLog.dataSource,
+          startedAt: syncedCallLog.startedAt,
+          endedAt: syncedCallLog.endedAt,
+        },
+      });
+    }
+  }
+}
+
+export function attachWebSocketHub(server: HttpServer) {
+  const clientWss = new WebSocketServer({ noServer: true });
+  const deviceWss = new WebSocketServer({ noServer: true });
+
+  const onClientConnected = (ws: WebSocket, userId: string) => {
+    let set = clientSocketsByUser.get(userId);
+    if (!set) {
+      set = new Set<WebSocket>();
+      clientSocketsByUser.set(userId, set);
+    }
+    set.add(ws);
+
+    const activeDevice = getConnectedDeviceForUser(userId);
+    sendJson(ws, {
+      type: 'CLIENT_READY',
+      payload: {
+        connectedDevice: activeDevice
+          ? {
+              deviceId: activeDevice.deviceId,
+              deviceName: activeDevice.deviceName,
+              status: DeviceStatus.CONNECTED,
+              batteryLevel: activeDevice.batteryLevel,
+              networkType: activeDevice.networkType,
+              lastSeenAt: activeDevice.lastSeenAt.toISOString(),
+            }
+          : null,
+      },
+    });
+
+    ws.on('message', (data: RawData) => {
+      try {
+        const msg = JSON.parse(data.toString());
+        if (msg?.type === 'PING') {
+          sendJson(ws, { type: 'PONG', timestamp: new Date().toISOString() });
+        }
+      } catch {
+        // ignore invalid client frames
+      }
+    });
+
+    ws.on('close', () => {
+      const s = clientSocketsByUser.get(userId);
+      if (s) {
+        s.delete(ws);
+        if (s.size === 0) clientSocketsByUser.delete(userId);
+      }
+    });
+  };
+
+  const onDeviceConnected = async (
+    ws: WebSocket,
+    deviceInfo: { id: string; userId: string; deviceName: string }
+  ) => {
+    // Replace any older socket for the same deviceId
+    const existing = deviceSocketsById.get(deviceInfo.id);
+    if (existing && existing.socket !== ws) {
+      try {
+        existing.socket.close(4000, 'Superseded by newer phone connection');
+      } catch {
+        // ignore
+      }
+    }
+
+    const now = new Date();
+    const conn: ConnectedDeviceSocket = {
+      socket: ws,
+      deviceId: deviceInfo.id,
+      userId: deviceInfo.userId,
+      deviceName: deviceInfo.deviceName,
+      lastSeenAt: now,
+    };
+    deviceSocketsById.set(deviceInfo.id, conn);
+
+    await prisma.device
+      .update({
+        where: { id: deviceInfo.id },
+        data: { status: DeviceStatus.CONNECTED, lastSeenAt: now },
+      })
+      .catch(() => {});
+
+    sendJson(ws, {
+      type: 'DEVICE_CONNECTED',
+      payload: { deviceId: deviceInfo.id, deviceName: deviceInfo.deviceName, timestamp: now.toISOString() },
+    });
+
+    broadcastToUserClients(deviceInfo.userId, {
+      type: 'DEVICE_STATUS',
+      payload: {
+        deviceId: deviceInfo.id,
+        deviceName: deviceInfo.deviceName,
+        status: DeviceStatus.CONNECTED,
+        lastSeenAt: now.toISOString(),
+      },
+    });
+
+    ws.on('message', (buf: RawData) => {
+      handleDeviceMessage(conn, buf.toString()).catch((err) => {
+        console.error('[wsHub] Device message error:', err);
+      });
+    });
+
+    ws.on('close', async () => {
+      const current = deviceSocketsById.get(deviceInfo.id);
+      if (current && current.socket === ws) {
+        deviceSocketsById.delete(deviceInfo.id);
+        const closedAt = new Date();
+        await prisma.device
+          .update({
+            where: { id: deviceInfo.id },
+            data: { status: DeviceStatus.DISCONNECTED, lastSeenAt: closedAt },
+          })
+          .catch(() => {});
+
+        broadcastToUserClients(deviceInfo.userId, {
+          type: 'DEVICE_STATUS',
+          payload: {
+            deviceId: deviceInfo.id,
+            deviceName: deviceInfo.deviceName,
+            status: DeviceStatus.DISCONNECTED,
+            lastSeenAt: closedAt.toISOString(),
+          },
+        });
+      }
+    });
+  };
+
+  server.on('upgrade', async (req, socket, head) => {
+    try {
+      const urlObj = new URL(req.url || '/', 'http://127.0.0.1');
+      const pathname = urlObj.pathname;
+
+      if (pathname === '/ws/client') {
+        const token = extractToken(req, urlObj);
+        if (!token) {
+          socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
+          socket.destroy();
+          return;
+        }
+        const payload = jwt.verify(token, env.JWT_ACCESS_SECRET) as { sub?: string; type?: string };
+        if (!payload?.sub || payload.type !== 'access') {
+          socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
+          socket.destroy();
+          return;
+        }
+        clientWss.handleUpgrade(req, socket, head, (ws) => {
+          onClientConnected(ws, payload.sub!);
+        });
+        return;
+      }
+
+      if (pathname === '/ws/device') {
+        const token = extractToken(req, urlObj);
+        if (!token) {
+          socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
+          socket.destroy();
+          return;
+        }
+        const tokenHash = hashDeviceToken(token);
+        const device = await prisma.device.findFirst({
+          where: {
+            deviceTokenHash: tokenHash,
+            isActive: true,
+            status: { not: DeviceStatus.REVOKED },
+          },
+          select: { id: true, userId: true, deviceName: true },
+        });
+        if (!device) {
+          socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
+          socket.destroy();
+          return;
+        }
+        deviceWss.handleUpgrade(req, socket, head, (ws) => {
+          void onDeviceConnected(ws, device);
+        });
+        return;
+      }
+
+      socket.destroy();
+    } catch {
+      socket.destroy();
+    }
+  });
+
+  return { clientWss, deviceWss };
+}

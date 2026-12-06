@@ -1,0 +1,247 @@
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { api, getApiErrorMessage, getStoredTokens } from '../api/client';
+import { useAuth } from './AuthContext';
+
+export interface PairedDeviceInfo {
+  id: string;
+  deviceName: string;
+  manufacturer?: string | null;
+  androidVersion?: string | null;
+  status: 'PAIRED' | 'CONNECTED' | 'DISCONNECTED' | 'REVOKED';
+  isConnected: boolean;
+  lastSeenAt?: string | null;
+  batteryLevel?: number | null;
+  networkType?: string | null;
+}
+
+export interface ActiveCallSession {
+  callLogId: string;
+  leadId?: string | null;
+  leadName: string;
+  phoneNumber: string;
+  state: string;
+  dataSource: 'ANDROID_CALL_LOG' | 'TELEPHONY_CALLBACK' | 'MANUAL';
+  startedAt: string;
+  durationSeconds: number;
+  deviceName?: string | null;
+  note?: string;
+}
+
+interface StartCallInput {
+  leadId?: string | null;
+  leadName: string;
+  phoneNumber: string;
+  mode?: 'ANDROID' | 'MANUAL';
+  deviceId?: string;
+}
+
+interface PhoneContextValue {
+  devices: PairedDeviceInfo[];
+  connectedDevice: PairedDeviceInfo | null;
+  lanIps: string[];
+  backendPort: number;
+  wsConnected: boolean;
+  activeCall: ActiveCallSession | null;
+  callError: string;
+  pairModalOpen: boolean;
+  openPairModal: () => void;
+  closePairModal: () => void;
+  refreshDevices: () => Promise<void>;
+  startCall: (input: StartCallInput) => Promise<ActiveCallSession | null>;
+  clearActiveCall: () => void;
+  clearCallError: () => void;
+}
+
+const PhoneContext = createContext<PhoneContextValue | undefined>(undefined);
+
+function getWsClientUrl(accessToken: string): string {
+  const isElectronFile = typeof window !== 'undefined' && window.location.protocol === 'file:';
+  if (isElectronFile && window.electronAPI?.backendUrl) {
+    const base = window.electronAPI.backendUrl
+      .replace(/\/api\/?$/, '')
+      .replace(/^http/, 'ws');
+    return `${base}/ws/client?token=${encodeURIComponent(accessToken)}`;
+  }
+  if (isElectronFile) {
+    return `ws://127.0.0.1:14850/ws/client?token=${encodeURIComponent(accessToken)}`;
+  }
+  const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  return `${proto}//${window.location.host}/ws/client?token=${encodeURIComponent(accessToken)}`;
+}
+
+export function PhoneProvider({ children }: { children: React.ReactNode }) {
+  const { user } = useAuth();
+  const [devices, setDevices] = useState<PairedDeviceInfo[]>([]);
+  const [lanIps, setLanIps] = useState<string[]>([]);
+  const [backendPort, setBackendPort] = useState<number>(14850);
+  const [wsConnected, setWsConnected] = useState(false);
+  const [activeCall, setActiveCall] = useState<ActiveCallSession | null>(null);
+  const [callError, setCallError] = useState('');
+  const [pairModalOpen, setPairModalOpen] = useState(false);
+
+  const wsRef = useRef<WebSocket | null>(null);
+  const reconnectTimerRef = useRef<number | null>(null);
+
+  const refreshDevices = useCallback(async () => {
+    if (!user) return;
+    try {
+      const res = await api.get('/devices');
+      setDevices(res.data.data?.devices ?? []);
+      setLanIps(res.data.data?.lanIps ?? []);
+      if (res.data.data?.port) setBackendPort(res.data.data.port);
+    } catch {
+      // ignore background fetch errors
+    }
+  }, [user]);
+
+  useEffect(() => {
+    if (!user) {
+      setDevices([]);
+      setWsConnected(false);
+      setActiveCall(null);
+      if (wsRef.current) {
+        wsRef.current.close();
+        wsRef.current = null;
+      }
+      return;
+    }
+
+    refreshDevices();
+
+    let unmounted = false;
+    const connect = () => {
+      if (unmounted) return;
+      const { accessToken } = getStoredTokens();
+      if (!accessToken) return;
+
+      const ws = new WebSocket(getWsClientUrl(accessToken));
+      wsRef.current = ws;
+
+      ws.onopen = () => {
+        if (!unmounted) setWsConnected(true);
+      };
+
+      ws.onmessage = (evt) => {
+        try {
+          const msg = JSON.parse(evt.data);
+          if (msg.type === 'DEVICE_STATUS' || msg.type === 'DEVICE_PAIRED' || msg.type === 'CLIENT_READY') {
+            refreshDevices();
+          } else if (msg.type === 'CALL_STARTED' || msg.type === 'DASHBOARD_RESET') {
+            window.dispatchEvent(new CustomEvent('callflow:call-updated'));
+          } else if (msg.type === 'CALL_STATE_UPDATE' && msg.payload?.callRequestId) {
+            setActiveCall((prev) => {
+              if (!prev || prev.callLogId !== msg.payload.callRequestId) return prev;
+              return {
+                ...prev,
+                state: msg.payload.state ?? prev.state,
+                durationSeconds:
+                  typeof msg.payload.durationSeconds === 'number'
+                    ? msg.payload.durationSeconds
+                    : prev.durationSeconds,
+              };
+            });
+            window.dispatchEvent(new CustomEvent('callflow:call-updated'));
+          } else if (msg.type === 'CALL_LOG_SYNCED' && msg.payload?.callRequestId) {
+            setActiveCall((prev) => {
+              if (!prev || prev.callLogId !== msg.payload.callRequestId) return prev;
+              return {
+                ...prev,
+                state: msg.payload.state ?? prev.state,
+                dataSource: msg.payload.dataSource ?? 'ANDROID_CALL_LOG',
+                durationSeconds:
+                  typeof msg.payload.durationSeconds === 'number'
+                    ? msg.payload.durationSeconds
+                    : prev.durationSeconds,
+              };
+            });
+            window.dispatchEvent(new CustomEvent('callflow:call-updated'));
+          }
+        } catch {
+          // ignore malformed messages
+        }
+      };
+
+      ws.onclose = () => {
+        if (unmounted) return;
+        setWsConnected(false);
+        reconnectTimerRef.current = window.setTimeout(connect, 4000);
+      };
+    };
+
+    connect();
+
+    return () => {
+      unmounted = true;
+      if (reconnectTimerRef.current) window.clearTimeout(reconnectTimerRef.current);
+      if (wsRef.current) {
+        wsRef.current.close();
+        wsRef.current = null;
+      }
+    };
+  }, [user, refreshDevices]);
+
+  const connectedDevice = devices.find((d) => d.isConnected) ?? null;
+
+  const startCall = useCallback(
+    async (input: StartCallInput): Promise<ActiveCallSession | null> => {
+      setCallError('');
+      try {
+        const res = await api.post('/calls/dispatch', {
+          leadId: input.leadId || undefined,
+          phoneNumber: input.phoneNumber,
+          deviceId: input.deviceId,
+          mode: input.mode ?? 'ANDROID',
+        });
+        const log = res.data.data.callLog;
+        const session: ActiveCallSession = {
+          callLogId: log.id,
+          leadId: log.leadId ?? input.leadId ?? null,
+          leadName: log.lead?.name ?? input.leadName,
+          phoneNumber: log.normalizedPhone || input.phoneNumber,
+          state: log.state,
+          dataSource: log.dataSource,
+          startedAt: log.startedAt,
+          durationSeconds: log.durationSeconds ?? 0,
+          deviceName: res.data.data.dispatchedToDevice,
+          note: res.data.data.note,
+        };
+        setActiveCall(session);
+        window.dispatchEvent(new CustomEvent('callflow:call-updated'));
+        return session;
+      } catch (err) {
+        setCallError(getApiErrorMessage(err, 'Unable to send call to Android phone'));
+        return null;
+      }
+    },
+    []
+  );
+
+  return (
+    <PhoneContext.Provider
+      value={{
+        devices,
+        connectedDevice,
+        lanIps,
+        backendPort,
+        wsConnected,
+        activeCall,
+        callError,
+        pairModalOpen,
+        openPairModal: () => setPairModalOpen(true),
+        closePairModal: () => setPairModalOpen(false),
+        refreshDevices,
+        startCall,
+        clearActiveCall: () => setActiveCall(null),
+        clearCallError: () => setCallError(''),
+      }}
+    >
+      {children}
+    </PhoneContext.Provider>
+  );
+}
+
+export function usePhone() {
+  const ctx = useContext(PhoneContext);
+  if (!ctx) throw new Error('usePhone must be used within PhoneProvider');
+  return ctx;
+}

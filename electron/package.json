@@ -1,0 +1,78 @@
+{
+  "name": "callflow-electron",
+  "version": "1.0.0",
+  "private": true,
+  "description": "CallFlow CRM Desktop Application for Windows",
+  "author": "CallFlow CRM",
+  "main": "dist/main.js",
+  "scripts": {
+    "dev": "tsc && electron .",
+    "build": "tsc",
+    "dist:dir": "tsc && electron-builder --win --dir",
+    "dist:win": "tsc && electron-builder --win nsis"
+  },
+  "build": {
+    "appId": "com.callflow.crm",
+    "productName": "CallFlow CRM",
+    "compression": "store",
+    "directories": {
+      "output": "../release"
+    },
+    "files": [
+      "dist/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "../frontend/dist",
+        "to": "frontend/dist"
+      },
+      {
+        "from": "../backend/dist",
+        "to": "backend/dist"
+      },
+      {
+        "from": "../backend/prisma",
+        "to": "backend/prisma"
+      },
+      {
+        "from": "../backend/package.json",
+        "to": "backend/package.json"
+      },
+      {
+        "from": "../backend/node_modules",
+        "to": "backend/node_modules",
+        "filter": [
+          "**/*",
+          "!vitest/**",
+          "!@vitest/**",
+          "!supertest/**",
+          "!tsx/**",
+          "!typescript/**",
+          "!@types/**",
+          "!esbuild/**",
+          "!@esbuild/**"
+        ]
+      }
+    ],
+    "win": {
+      "target": [
+        "nsis"
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true
+    }
+  },
+  "dependencies": {
+    "electron-is-dev": "^3.0.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.10",
+    "electron": "^35.0.2",
+    "electron-builder": "^26.18.0",
+    "typescript": "^5.8.2"
+  }
+}

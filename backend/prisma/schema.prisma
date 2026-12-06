@@ -1,0 +1,422 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum UserRole {
+  ADMIN
+  MANAGER
+  SALESPERSON
+}
+
+enum LeadStatus {
+  NEW
+  CONTACTED
+  INTERESTED
+  FOLLOW_UP
+  UNREACHABLE
+  CONVERTED
+  LOST
+}
+
+enum DuplicateStrategy {
+  SKIP
+  UPDATE
+  RETAIN
+}
+
+enum ImportStatus {
+  COMPLETED
+  PARTIAL
+  FAILED
+}
+
+enum DeviceStatus {
+  PAIRED
+  CONNECTED
+  DISCONNECTED
+  REVOKED
+}
+
+enum CallDirection {
+  OUTGOING
+  INCOMING
+}
+
+enum CallState {
+  INITIATED
+  DIALER_OPENED
+  RINGING
+  ANSWERED
+  COMPLETED
+  MISSED
+  REJECTED
+  FAILED
+}
+
+enum CallDataSource {
+  ANDROID_CALL_LOG
+  TELEPHONY_CALLBACK
+  MANUAL
+}
+
+enum DispositionOutcome {
+  INTERESTED
+  NOT_INTERESTED
+  FOLLOW_UP_REQUIRED
+  CALLBACK_REQUESTED
+  NO_ANSWER
+  BUSY
+  SWITCHED_OFF
+  WRONG_NUMBER
+  CONVERTED
+  OTHER
+}
+
+enum FollowUpStatus {
+  PENDING
+  COMPLETED
+  OVERDUE
+  CANCELLED
+  RESCHEDULED
+}
+
+enum FollowUpPriority {
+  LOW
+  MEDIUM
+  HIGH
+}
+
+model User {
+  id              String           @id @default(uuid())
+  email           String           @unique
+  name            String
+  passwordHash    String
+  role            UserRole         @default(SALESPERSON)
+  phone           String?
+  isActive        Boolean          @default(true)
+  canViewAllLeads Boolean          @default(false)
+  darkMode        Boolean          @default(false)
+  createdAt       DateTime         @default(now())
+  updatedAt       DateTime         @updatedAt
+
+  sessions            UserSession[]
+  assignedLeads       Lead[]            @relation("AssignedLeads")
+  createdLeads        Lead[]            @relation("CreatedLeads")
+  imports             ImportHistory[]
+  devices             Device[]
+  callLogs            CallLog[]
+  dispositions        CallDisposition[]
+  assignedFollowUps   FollowUp[]        @relation("AssignedFollowUps")
+  createdFollowUps    FollowUp[]        @relation("CreatedFollowUps")
+  assignmentsReceived LeadAssignment[]  @relation("AssignmentRecipient")
+  assignmentsMade     LeadAssignment[]  @relation("AssignmentCreator")
+  activityLogs        ActivityLog[]
+  updatedSettings     AppSetting[]
+
+  @@index([role])
+  @@index([isActive])
+}
+
+model UserSession {
+  id               String    @id @default(uuid())
+  userId           String
+  refreshTokenHash String    @unique
+  userAgent        String?
+  ipAddress        String?
+  expiresAt        DateTime
+  revokedAt        DateTime?
+  createdAt        DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+}
+
+model PipelineStage {
+  id         String   @id @default(uuid())
+  key        String   @unique
+  name       String
+  color      String   @default("#3b82f6")
+  sortOrder  Int      @default(0)
+  isSystem   Boolean  @default(false)
+  isTerminal Boolean  @default(false)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  leads Lead[]
+
+  @@index([sortOrder])
+}
+
+model LeadSource {
+  id          String   @id @default(uuid())
+  name        String   @unique
+  description String?
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  leads Lead[]
+}
+
+model Course {
+  id          String   @id @default(uuid())
+  name        String   @unique
+  code        String?
+  fee         Decimal? @db.Decimal(12, 2)
+  description String?
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  leads Lead[]
+}
+
+model Lead {
+  id              String     @id @default(uuid())
+  name            String
+  rawPhone        String
+  normalizedPhone String
+  email           String?
+  city            String?
+  notes           String?
+  status          LeadStatus @default(NEW)
+  isDuplicate     Boolean    @default(false)
+  duplicateOfId   String?
+
+  pipelineStageId String?
+  courseId        String?
+  sourceId        String?
+  assignedToId    String?
+  createdById     String?
+  importHistoryId String?
+
+  lastCallAt      DateTime?
+  lastCallOutcome String?
+  nextFollowUpAt  DateTime?
+  callCount       Int        @default(0)
+
+  createdAt       DateTime   @default(now())
+  updatedAt       DateTime   @updatedAt
+
+  pipelineStage PipelineStage? @relation(fields: [pipelineStageId], references: [id], onDelete: SetNull)
+  course        Course?        @relation(fields: [courseId], references: [id], onDelete: SetNull)
+  source        LeadSource?    @relation(fields: [sourceId], references: [id], onDelete: SetNull)
+  assignedTo    User?          @relation("AssignedLeads", fields: [assignedToId], references: [id], onDelete: SetNull)
+  createdBy     User?          @relation("CreatedLeads", fields: [createdById], references: [id], onDelete: SetNull)
+  importHistory ImportHistory? @relation(fields: [importHistoryId], references: [id], onDelete: SetNull)
+
+  tags         LeadTag[]
+  callLogs     CallLog[]
+  dispositions CallDisposition[]
+  followUps    FollowUp[]
+  assignments  LeadAssignment[]
+  activities   ActivityLog[]
+
+  @@index([normalizedPhone])
+  @@index([status])
+  @@index([assignedToId])
+  @@index([courseId])
+  @@index([sourceId])
+  @@index([nextFollowUpAt])
+  @@index([createdAt])
+}
+
+model Tag {
+  id        String    @id @default(uuid())
+  name      String    @unique
+  color     String    @default("#6366f1")
+  createdAt DateTime  @default(now())
+  leads     LeadTag[]
+}
+
+model LeadTag {
+  leadId String
+  tagId  String
+
+  lead Lead @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  tag  Tag  @relation(fields: [tagId], references: [id], onDelete: Cascade)
+
+  @@id([leadId, tagId])
+}
+
+model LeadAssignment {
+  id           String   @id @default(uuid())
+  leadId       String
+  assignedToId String
+  assignedById String?
+  reason       String?
+  createdAt    DateTime @default(now())
+
+  lead       Lead  @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  assignedTo User  @relation("AssignmentRecipient", fields: [assignedToId], references: [id], onDelete: Cascade)
+  assignedBy User? @relation("AssignmentCreator", fields: [assignedById], references: [id], onDelete: SetNull)
+
+  @@index([leadId])
+  @@index([assignedToId])
+}
+
+model ImportHistory {
+  id                String            @id @default(uuid())
+  fileName          String
+  originalFileName  String
+  fileSizeBytes     Int
+  fileType          String
+  totalRows         Int
+  validRows         Int
+  invalidRows       Int
+  duplicateRows     Int
+  insertedRows      Int               @default(0)
+  updatedRows       Int               @default(0)
+  skippedRows       Int               @default(0)
+  retainedRows      Int               @default(0)
+  duplicateStrategy DuplicateStrategy @default(SKIP)
+  columnMappingJson Json
+  errorsJson        Json
+  status            ImportStatus      @default(COMPLETED)
+  importedById      String?
+  createdAt         DateTime          @default(now())
+
+  importedBy User?  @relation(fields: [importedById], references: [id], onDelete: SetNull)
+  leads      Lead[]
+
+  @@index([createdAt])
+  @@index([importedById])
+}
+
+model Device {
+  id               String       @id @default(uuid())
+  userId           String
+  deviceName       String
+  manufacturer     String?
+  androidVersion   String?
+  deviceTokenHash  String?      @unique
+  pairingCode      String?
+  pairingExpiresAt DateTime?
+  status           DeviceStatus @default(DISCONNECTED)
+  isActive         Boolean      @default(true)
+  lastSeenAt       DateTime?
+  batteryLevel     Int?
+  networkType      String?
+  permissionsJson  Json?
+  createdAt        DateTime     @default(now())
+  updatedAt        DateTime     @updatedAt
+
+  user     User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  callLogs CallLog[]
+
+  @@index([userId])
+  @@index([pairingCode])
+  @@index([status])
+}
+
+model CallLog {
+  id              String         @id @default(uuid())
+  leadId          String?
+  userId          String?
+  deviceId        String?
+  phoneNumber     String
+  normalizedPhone String
+  direction       CallDirection  @default(OUTGOING)
+  state           CallState      @default(INITIATED)
+  dataSource      CallDataSource @default(MANUAL)
+  startedAt       DateTime       @default(now())
+  endedAt         DateTime?
+  durationSeconds Int            @default(0)
+  outcome         String?
+  notes           String?
+  simSlot         Int?
+  externalCallId  String?
+  createdAt       DateTime       @default(now())
+  updatedAt       DateTime       @updatedAt
+
+  lead        Lead?            @relation(fields: [leadId], references: [id], onDelete: SetNull)
+  user        User?            @relation(fields: [userId], references: [id], onDelete: SetNull)
+  device      Device?          @relation(fields: [deviceId], references: [id], onDelete: SetNull)
+  disposition CallDisposition?
+
+  @@index([leadId])
+  @@index([userId])
+  @@index([normalizedPhone])
+  @@index([startedAt])
+  @@index([state])
+}
+
+model CallDisposition {
+  id                  String             @id @default(uuid())
+  callLogId           String             @unique
+  leadId              String
+  userId              String?
+  outcome             DispositionOutcome
+  notes               String?
+  followUpScheduledAt DateTime?
+  previousLeadStatus  LeadStatus?
+  newLeadStatus       LeadStatus?
+  createdAt           DateTime           @default(now())
+
+  callLog CallLog @relation(fields: [callLogId], references: [id], onDelete: Cascade)
+  lead    Lead    @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  user    User?   @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([leadId])
+  @@index([outcome])
+  @@index([createdAt])
+}
+
+model FollowUp {
+  id                 String           @id @default(uuid())
+  leadId             String
+  assignedToId       String?
+  createdById        String?
+  scheduledAt        DateTime
+  completedAt        DateTime?
+  status             FollowUpStatus   @default(PENDING)
+  priority           FollowUpPriority @default(MEDIUM)
+  notes              String?
+  reminderNotifiedAt DateTime?
+  createdAt          DateTime         @default(now())
+  updatedAt          DateTime         @updatedAt
+
+  lead       Lead  @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  assignedTo User? @relation("AssignedFollowUps", fields: [assignedToId], references: [id], onDelete: SetNull)
+  createdBy  User? @relation("CreatedFollowUps", fields: [createdById], references: [id], onDelete: SetNull)
+
+  @@index([leadId])
+  @@index([assignedToId])
+  @@index([scheduledAt])
+  @@index([status])
+}
+
+model ActivityLog {
+  id          String   @id @default(uuid())
+  leadId      String?
+  userId      String?
+  actionType  String
+  title       String
+  description String?
+  metadata    Json?
+  createdAt   DateTime @default(now())
+
+  lead Lead? @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  user User? @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([leadId])
+  @@index([userId])
+  @@index([createdAt])
+}
+
+model AppSetting {
+  id          String   @id @default(uuid())
+  key         String   @unique
+  valueJson   Json
+  updatedById String?
+  updatedAt   DateTime @updatedAt
+
+  updatedBy User? @relation(fields: [updatedById], references: [id], onDelete: SetNull)
+}

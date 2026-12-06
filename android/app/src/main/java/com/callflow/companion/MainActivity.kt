@@ -1,0 +1,192 @@
+package com.callflow.companion
+
+import android.Manifest
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.view.View
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.TextView
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
+
+class MainActivity : AppCompatActivity() {
+
+    private lateinit var prefs: SecurePrefs
+    private lateinit var tvConnStatus: TextView
+    private lateinit var tvDeviceDetails: TextView
+    private lateinit var cardLastCall: LinearLayout
+    private lateinit var tvLastLead: TextView
+    private lateinit var btnRedial: Button
+    private lateinit var tvPermSummary: TextView
+
+    private val requestPermissions = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        updatePermissionSummary()
+        if (prefs.isPaired()) {
+            val svc = Intent(this, CallFlowService::class.java).apply { action = CallFlowService.ACTION_RECONNECT }
+            ContextCompat.startForegroundService(this, svc)
+        }
+    }
+
+    private val serviceReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                CallFlowService.BROADCAST_STATUS -> {
+                    val status = intent.getStringExtra("status") ?: "DISCONNECTED"
+                    val msg = intent.getStringExtra("message") ?: ""
+                    renderConnectionState(status, msg)
+                }
+                CallFlowService.BROADCAST_DISPATCH -> {
+                    refreshLastDispatchCard()
+                }
+            }
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContentView(R.layout.activity_main)
+
+        prefs = SecurePrefs(this)
+        tvConnStatus = findViewById(R.id.tvConnStatus)
+        tvDeviceDetails = findViewById(R.id.tvDeviceDetails)
+        cardLastCall = findViewById(R.id.cardLastCall)
+        tvLastLead = findViewById(R.id.tvLastLead)
+        btnRedial = findViewById(R.id.btnOpenDialerAgain)
+        tvPermSummary = findViewById(R.id.tvPermSummary)
+
+        findViewById<Button>(R.id.btnPairDesktop).setOnClickListener {
+            startActivity(Intent(this, PairingActivity::class.java))
+        }
+
+        findViewById<Button>(R.id.btnReconnect).setOnClickListener {
+            if (!prefs.isPaired()) {
+                startActivity(Intent(this, PairingActivity::class.java))
+            } else {
+                val svc = Intent(this, CallFlowService::class.java).apply { action = CallFlowService.ACTION_RECONNECT }
+                ContextCompat.startForegroundService(this, svc)
+            }
+        }
+
+        findViewById<Button>(R.id.btnDisconnect).setOnClickListener {
+            startService(Intent(this, CallFlowService::class.java).apply {
+                action = CallFlowService.ACTION_DISCONNECT
+            })
+            renderConnectionState("DISCONNECTED", "Paused by user")
+        }
+
+        findViewById<Button>(R.id.btnManagePermissions).setOnClickListener {
+            showPermissionRationaleDialog()
+        }
+
+        findViewById<Button>(R.id.btnUnpair).setOnClickListener {
+            startService(Intent(this, CallFlowService::class.java).apply {
+                action = CallFlowService.ACTION_DISCONNECT
+            })
+            prefs.clearPairing()
+            renderUnpairedState()
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        val filter = IntentFilter().apply {
+            addAction(CallFlowService.BROADCAST_STATUS)
+            addAction(CallFlowService.BROADCAST_DISPATCH)
+        }
+        ContextCompat.registerReceiver(this, serviceReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+
+        updatePermissionSummary()
+        refreshLastDispatchCard()
+
+        if (prefs.isPaired()) {
+            tvDeviceDetails.text = "Desktop: ${prefs.serverUrl}\nAccount: ${prefs.pairedUserName ?: "CRM User"}"
+            val svc = Intent(this, CallFlowService::class.java).apply { action = CallFlowService.ACTION_START }
+            ContextCompat.startForegroundService(this, svc)
+        } else {
+            renderUnpairedState()
+        }
+    }
+
+    override fun onStop() {
+        runCatching { unregisterReceiver(serviceReceiver) }
+        super.onStop()
+    }
+
+    private fun renderUnpairedState() {
+        tvConnStatus.text = "Not Paired"
+        tvDeviceDetails.text = "Tap 'Pair with Desktop' to scan the QR code or enter the pairing code from CallFlow CRM."
+    }
+
+    private fun renderConnectionState(status: String, message: String) {
+        tvConnStatus.text = "$status — $message"
+        if (prefs.isPaired()) {
+            tvDeviceDetails.text = "Desktop: ${prefs.serverUrl}\nAccount: ${prefs.pairedUserName ?: "CRM User"}"
+        }
+    }
+
+    private fun refreshLastDispatchCard() {
+        val uiPrefs = getSharedPreferences(CallFlowService.UI_PREFS, MODE_PRIVATE)
+        val leadName = uiPrefs.getString("lastLeadName", null)
+        val phone = uiPrefs.getString("lastPhone", null)
+        if (leadName.isNullOrBlank() || phone.isNullOrBlank()) {
+            cardLastCall.visibility = View.GONE
+            return
+        }
+        cardLastCall.visibility = View.VISIBLE
+        tvLastLead.text = "$leadName\n$phone"
+        btnRedial.setOnClickListener {
+            val dialIntent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:${Uri.encode(phone)}"))
+            startActivity(dialIntent)
+        }
+    }
+
+    private fun updatePermissionSummary() {
+        val notifOk = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        val stateOk = CallLogSyncHelper.hasPhoneStatePermission(this)
+        val logOk = CallLogSyncHelper.hasCallLogPermission(this)
+        val camOk = ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+
+        tvPermSummary.text = buildString {
+            append("• Notifications: ${if (notifOk) "Granted" else "Needed for background call alerts"}\n")
+            append("• Phone State: ${if (stateOk) "Granted" else "Optional (detects ringing/ended)"}\n")
+            append("• Call Log Sync: ${if (logOk) "Granted" else "Optional (syncs actual call duration)"}\n")
+            append("• Camera: ${if (camOk) "Granted" else "Optional (for QR pairing)"}")
+        }
+    }
+
+    private fun showPermissionRationaleDialog() {
+        AlertDialog.Builder(this)
+            .setTitle("Optional Permissions Explained")
+            .setMessage(
+                "CallFlow Companion never places calls automatically and never reads your personal contacts.\n\n" +
+                    "• Notifications: Lets you tap incoming call dispatches from your PC.\n" +
+                    "• Phone State: Detects when your SIM call starts and ends.\n" +
+                    "• Call Log: Reads duration of dispatched sales calls so Callyzer-style analytics stay accurate."
+            )
+            .setPositiveButton("Grant Permissions") { _, _ ->
+                val toAsk = mutableListOf(
+                    Manifest.permission.READ_PHONE_STATE,
+                    Manifest.permission.READ_CALL_LOG,
+                    Manifest.permission.CAMERA
+                )
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    toAsk.add(Manifest.permission.POST_NOTIFICATIONS)
+                }
+                requestPermissions.launch(toAsk.toTypedArray())
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+}

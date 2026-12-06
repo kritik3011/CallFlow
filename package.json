@@ -1,0 +1,24 @@
+{
+  "name": "callflow-crm",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Sales Calling and Lead Management Application for Windows with Android Phone Integration",
+  "scripts": {
+    "dev": "concurrently -k -n BACKEND,FRONTEND,ELECTRON -c cyan,magenta,yellow \"npm run dev:backend\" \"npm run dev:frontend\" \"npm run dev:electron\"",
+    "dev:web": "concurrently -k -n BACKEND,FRONTEND -c cyan,magenta \"npm run dev:backend\" \"npm run dev:frontend\"",
+    "dev:backend": "npm --prefix backend run dev",
+    "dev:frontend": "npm --prefix frontend run dev",
+    "dev:electron": "wait-on http-get://127.0.0.1:15173 http-get://127.0.0.1:14850/api/health && npm --prefix electron run dev",
+    "build": "npm --prefix backend run build && npm --prefix frontend run build && npm --prefix electron run build",
+    "start:prod": "node -e \"process.env.NODE_ENV='production'; require('./backend/dist/index.js')\"",
+    "package:win": "npm run build && npm --prefix electron run dist:win",
+    "prisma:generate": "npm --prefix backend run prisma:generate",
+    "prisma:push": "npm --prefix backend run prisma:push",
+    "prisma:seed": "npm --prefix backend run prisma:seed",
+    "test:backend": "npm --prefix backend test"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.2",
+    "wait-on": "^8.0.3"
+  }
+}
