@@ -1,6 +1,8 @@
 import { Router, Request, Response, NextFunction } from 'express';
 import crypto from 'crypto';
+import fs from 'fs';
 import os from 'os';
+import path from 'path';
 import QRCode from 'qrcode';
 import { DeviceStatus } from '@prisma/client';
 import { z } from 'zod';
@@ -57,6 +59,43 @@ function getLocalLanIpv4Addresses(): string[] {
   const preferred = physicalIps.length > 0 ? physicalIps : virtualIps;
   return Array.from(new Set(preferred));
 }
+
+function resolveCompanionApkPath(): string | null {
+  const resourcesPath = (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath;
+  const candidates = [
+    resourcesPath ? path.join(resourcesPath, 'android', 'CallFlow-Companion.apk') : '',
+    path.resolve(__dirname, '../../../android/dist/CallFlow-Companion.apk'),
+    path.resolve(__dirname, '../../../android/app/build/outputs/apk/debug/app-debug.apk'),
+  ].filter(Boolean);
+
+  for (const p of candidates) {
+    if (fs.existsSync(p)) return p;
+  }
+  return null;
+}
+
+// Public APK download endpoint so any phone on the same Wi-Fi can scan a QR code and install CallFlow Companion
+devicesRouter.get('/companion-apk', (_req: Request, res: Response, next: NextFunction) => {
+  try {
+    const apkPath = resolveCompanionApkPath();
+    if (!apkPath) {
+      throw new AppError(
+        'Android companion APK is not built yet. Build d:\\callHandeler\\android first.',
+        404,
+        'APK_NOT_FOUND'
+      );
+    }
+
+    const stat = fs.statSync(apkPath);
+    res.setHeader('Content-Type', 'application/vnd.android.package-archive');
+    res.setHeader('Content-Disposition', 'attachment; filename="CallFlow-Companion.apk"');
+    res.setHeader('Content-Length', String(stat.size));
+    res.setHeader('Cache-Control', 'no-store');
+    fs.createReadStream(apkPath).pipe(res);
+  } catch (err) {
+    next(err);
+  }
+});
 
 function generateReadablePairingCode(): string {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -231,6 +270,16 @@ devicesRouter.post('/pairing-code', async (req: Request, res: Response, next: Ne
       color: { dark: '#0f172a', light: '#ffffff' },
     });
 
+    const apkPath = resolveCompanionApkPath();
+    const apkDownloadUrl = `${serverUrls[0]}/api/devices/companion-apk`;
+    const apkQrDataUrl = apkPath
+      ? await QRCode.toDataURL(apkDownloadUrl, {
+          width: 260,
+          margin: 2,
+          color: { dark: '#0f172a', light: '#ffffff' },
+        })
+      : null;
+
     res.status(201).json({
       success: true,
       data: {
@@ -242,6 +291,37 @@ devicesRouter.post('/pairing-code', async (req: Request, res: Response, next: Ne
         desktopName: os.hostname(),
         qrPayload,
         qrDataUrl,
+        apkAvailable: Boolean(apkPath),
+        apkDownloadUrl,
+        apkQrDataUrl,
+      },
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+devicesRouter.get('/apk-info', async (_req: Request, res: Response, next: NextFunction) => {
+  try {
+    const lanIps = getLocalLanIpv4Addresses();
+    const host = lanIps[0] ?? '127.0.0.1';
+    const apkPath = resolveCompanionApkPath();
+    const apkDownloadUrl = `http://${host}:${env.PORT}/api/devices/companion-apk`;
+    const apkQrDataUrl = apkPath
+      ? await QRCode.toDataURL(apkDownloadUrl, {
+          width: 260,
+          margin: 2,
+          color: { dark: '#0f172a', light: '#ffffff' },
+        })
+      : null;
+
+    res.json({
+      success: true,
+      data: {
+        apkAvailable: Boolean(apkPath),
+        fileSizeBytes: apkPath ? fs.statSync(apkPath).size : 0,
+        apkDownloadUrl,
+        apkQrDataUrl,
       },
     });
   } catch (err) {

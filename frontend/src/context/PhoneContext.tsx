@@ -81,6 +81,7 @@ export function PhoneProvider({ children }: { children: React.ReactNode }) {
 
   const wsRef = useRef<WebSocket | null>(null);
   const reconnectTimerRef = useRef<number | null>(null);
+  const disconnectTimersRef = useRef<Map<string, number>>(new Map());
 
   const refreshDevices = useCallback(async () => {
     if (!user) return;
@@ -118,14 +119,75 @@ export function PhoneProvider({ children }: { children: React.ReactNode }) {
       wsRef.current = ws;
 
       ws.onopen = () => {
-        if (!unmounted) setWsConnected(true);
+        if (!unmounted && wsRef.current === ws) {
+          setWsConnected(true);
+        }
       };
 
       ws.onmessage = (evt) => {
         try {
           const msg = JSON.parse(evt.data);
-          if (msg.type === 'DEVICE_STATUS' || msg.type === 'DEVICE_PAIRED' || msg.type === 'CLIENT_READY') {
+          if (msg.type === 'DEVICE_PAIRED' || msg.type === 'CLIENT_READY') {
             refreshDevices();
+          } else if (msg.type === 'DEVICE_STATUS' && msg.payload?.deviceId) {
+            const p = msg.payload as {
+              deviceId: string;
+              deviceName?: string;
+              status: PairedDeviceInfo['status'];
+              batteryLevel?: number | null;
+              networkType?: string | null;
+              lastSeenAt?: string;
+            };
+            const isNowConnected = p.status === 'CONNECTED';
+            const pendingTimer = disconnectTimersRef.current.get(p.deviceId);
+            if (pendingTimer) {
+              window.clearTimeout(pendingTimer);
+              disconnectTimersRef.current.delete(p.deviceId);
+            }
+
+            if (p.status === 'DISCONNECTED') {
+              // Debounce brief disconnect frames so transient reconnects never flicker the UI
+              const timer = window.setTimeout(() => {
+                disconnectTimersRef.current.delete(p.deviceId);
+                setDevices((prev) =>
+                  prev.map((d) =>
+                    d.id === p.deviceId
+                      ? {
+                          ...d,
+                          status: 'DISCONNECTED',
+                          isConnected: false,
+                          lastSeenAt: p.lastSeenAt ?? d.lastSeenAt,
+                        }
+                      : d
+                  )
+                );
+              }, 2500);
+              disconnectTimersRef.current.set(p.deviceId, timer);
+              return;
+            }
+
+            setDevices((prev) => {
+              const exists = prev.some((d) => d.id === p.deviceId);
+              if (!exists) {
+                void refreshDevices();
+                return prev;
+              }
+              if (p.status === 'REVOKED') {
+                return prev.filter((d) => d.id !== p.deviceId);
+              }
+              return prev.map((d) =>
+                d.id === p.deviceId
+                  ? {
+                      ...d,
+                      status: p.status,
+                      isConnected: isNowConnected,
+                      batteryLevel: p.batteryLevel !== undefined ? p.batteryLevel : d.batteryLevel,
+                      networkType: p.networkType !== undefined ? p.networkType : d.networkType,
+                      lastSeenAt: p.lastSeenAt ?? d.lastSeenAt,
+                    }
+                  : d
+              );
+            });
           } else if (msg.type === 'CALL_STARTED' || msg.type === 'DASHBOARD_RESET') {
             window.dispatchEvent(new CustomEvent('callflow:call-updated'));
           } else if (msg.type === 'CALL_STATE_UPDATE' && msg.payload?.callRequestId) {
@@ -162,9 +224,18 @@ export function PhoneProvider({ children }: { children: React.ReactNode }) {
       };
 
       ws.onclose = () => {
-        if (unmounted) return;
+        if (unmounted || wsRef.current !== ws) return;
         setWsConnected(false);
-        reconnectTimerRef.current = window.setTimeout(connect, 4000);
+        reconnectTimerRef.current = window.setTimeout(async () => {
+          if (unmounted) return;
+          // Refresh expired access tokens cleanly via Axios interceptor before reconnecting WS
+          try {
+            await api.get('/auth/me');
+          } catch {
+            // ignore if offline
+          }
+          if (!unmounted) connect();
+        }, 4000);
       };
     };
 
@@ -173,6 +244,10 @@ export function PhoneProvider({ children }: { children: React.ReactNode }) {
     return () => {
       unmounted = true;
       if (reconnectTimerRef.current) window.clearTimeout(reconnectTimerRef.current);
+      for (const t of disconnectTimersRef.current.values()) {
+        window.clearTimeout(t);
+      }
+      disconnectTimersRef.current.clear();
       if (wsRef.current) {
         wsRef.current.close();
         wsRef.current = null;

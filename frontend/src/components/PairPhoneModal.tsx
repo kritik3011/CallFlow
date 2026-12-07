@@ -3,6 +3,7 @@ import {
   Battery,
   Check,
   Copy,
+  Download,
   QrCode,
   RefreshCw,
   ShieldCheck,
@@ -11,7 +12,7 @@ import {
   Wifi,
   X,
 } from 'lucide-react';
-import { api, getApiErrorMessage } from '../api/client';
+import { API_BASE_URL, api, getApiErrorMessage } from '../api/client';
 import { usePhone } from '../context/PhoneContext';
 
 interface PairingData {
@@ -20,10 +21,14 @@ interface PairingData {
   serverUrls: string[];
   desktopName: string;
   qrDataUrl: string;
+  apkAvailable?: boolean;
+  apkDownloadUrl?: string;
+  apkQrDataUrl?: string | null;
 }
 
 export function PairPhoneModal() {
   const { pairModalOpen, closePairModal, devices, refreshDevices } = usePhone();
+  const [activeTab, setActiveTab] = useState<'PAIR' | 'INSTALL'>('PAIR');
   const [pairing, setPairing] = useState<PairingData | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -67,6 +72,8 @@ export function PairPhoneModal() {
     setTimeout(() => setCopied(false), 1800);
   };
 
+  const apkDirectUrl = `${API_BASE_URL}/devices/companion-apk`;
+
   return (
     <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-sm flex items-center justify-center p-4">
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl w-full max-w-2xl max-h-[90vh] overflow-y-auto shadow-2xl">
@@ -76,9 +83,9 @@ export function PairPhoneModal() {
               <QrCode className="w-5 h-5" />
             </div>
             <div>
-              <h3 className="font-bold text-base">Connect Android Phone</h3>
+              <h3 className="font-bold text-base">Android Companion App</h3>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Pair the CallFlow Companion app over Wi-Fi to dial leads with one click
+                Install CallFlow Companion on any Android phone and pair over Wi-Fi
               </p>
             </div>
           </div>
@@ -90,6 +97,34 @@ export function PairPhoneModal() {
           </button>
         </div>
 
+        {/* Mode Tabs */}
+        <div className="px-6 pt-4">
+          <div className="inline-flex p-1 rounded-xl bg-slate-100 dark:bg-slate-800 gap-1">
+            <button
+              type="button"
+              onClick={() => setActiveTab('PAIR')}
+              className={`px-4 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                activeTab === 'PAIR'
+                  ? 'bg-white dark:bg-slate-900 text-brand-600 dark:text-indigo-300 shadow-sm'
+                  : 'text-slate-600 dark:text-slate-400'
+              }`}
+            >
+              1. Pair Phone (QR / Code)
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('INSTALL')}
+              className={`px-4 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                activeTab === 'INSTALL'
+                  ? 'bg-white dark:bg-slate-900 text-brand-600 dark:text-indigo-300 shadow-sm'
+                  : 'text-slate-600 dark:text-slate-400'
+              }`}
+            >
+              2. Install App on Any Phone (.apk)
+            </button>
+          </div>
+        </div>
+
         <div className="p-6 space-y-6">
           {error && (
             <div className="p-3 rounded-xl bg-red-50 dark:bg-red-500/10 border border-red-200 dark:border-red-500/30 text-xs text-red-700 dark:text-red-300">
@@ -97,77 +132,160 @@ export function PairPhoneModal() {
             </div>
           )}
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-6 items-center">
-            {/* QR Code */}
-            <div className="flex flex-col items-center justify-center p-5 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
-              {loading || !pairing ? (
-                <div className="w-52 h-52 flex items-center justify-center text-xs text-slate-500">
-                  Generating QR code...
-                </div>
-              ) : (
-                <img
-                  src={pairing.qrDataUrl}
-                  alt="Desktop pairing QR code"
-                  className="w-52 h-52 rounded-xl bg-white p-2 shadow-sm"
-                />
-              )}
-              <button
-                onClick={generateCode}
-                disabled={loading}
-                className="mt-3 inline-flex items-center gap-1.5 text-xs font-semibold text-brand-600 dark:text-indigo-400 hover:underline"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-                <span>Refresh QR & Code</span>
-              </button>
-            </div>
-
-            {/* Manual Pairing Info */}
-            <div className="space-y-4">
-              <div>
-                <div className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                  6-Character Pairing Code
-                </div>
-                <div className="mt-1.5 flex items-center gap-2">
-                  <div className="px-4 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 font-mono text-2xl font-bold tracking-[0.25em] text-brand-600 dark:text-indigo-300">
-                    {pairing?.pairingCode ?? '------'}
+          {activeTab === 'INSTALL' ? (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-6 items-center">
+              <div className="flex flex-col items-center justify-center p-5 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
+                {pairing?.apkQrDataUrl ? (
+                  <img
+                    src={pairing.apkQrDataUrl}
+                    alt="Download CallFlow Companion APK QR code"
+                    className="w-52 h-52 rounded-xl bg-white p-2 shadow-sm"
+                  />
+                ) : (
+                  <div className="w-52 h-52 flex items-center justify-center text-xs text-slate-500 text-center px-4">
+                    {loading ? 'Preparing APK QR code...' : 'APK file not found on server.'}
                   </div>
-                  <button
-                    onClick={copyCode}
-                    className="p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800"
-                    title="Copy pairing code"
+                )}
+                <div className="mt-3 text-[11px] font-semibold text-slate-600 dark:text-slate-300 text-center">
+                  Scan with any phone's Camera app
+                </div>
+              </div>
+
+              <div className="space-y-4">
+                <div>
+                  <h4 className="font-bold text-sm">Easy Install on Any Android Phone</h4>
+                  <ol className="mt-2 space-y-2 text-xs text-slate-600 dark:text-slate-300 list-decimal list-inside">
+                    <li>Connect the phone to the same Wi-Fi network as this PC.</li>
+                    <li>
+                      Open the phone's normal <strong>Camera</strong> app and scan this QR code (or open the download URL below in Chrome).
+                    </li>
+                    <li>
+                      Tap <strong>Download → Open → Install</strong> (allow &quot;Install unknown apps&quot; when Android asks).
+                    </li>
+                    <li>
+                      Open <strong>CallFlow Companion</strong>, switch to the <strong>Pair Phone</strong> tab here, and scan the pairing QR!
+                    </li>
+                  </ol>
+                </div>
+
+                {pairing?.apkDownloadUrl && (
+                  <div>
+                    <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                      Direct Wi-Fi Download Link
+                    </div>
+                    <div className="mt-1 px-3 py-2 rounded-lg bg-slate-100 dark:bg-slate-800 font-mono text-[11px] break-all select-all">
+                      {pairing.apkDownloadUrl}
+                    </div>
+                  </div>
+                )}
+
+                <div className="flex flex-wrap gap-2 pt-1">
+                  <a
+                    href={apkDirectUrl}
+                    download="CallFlow-Companion.apk"
+                    className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-brand-600 hover:bg-brand-700 text-white text-xs font-semibold shadow-sm"
                   >
-                    {copied ? <Check className="w-4 h-4 text-emerald-500" /> : <Copy className="w-4 h-4" />}
+                    <Download className="w-4 h-4" />
+                    <span>Download .apk to PC</span>
+                  </a>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('PAIR')}
+                    className="px-4 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-semibold"
+                  >
+                    Next: Pair Phone →
                   </button>
                 </div>
               </div>
-
-              <div>
-                <div className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                  Desktop Server URL (LAN Wi-Fi)
-                </div>
-                <div className="mt-1 space-y-1">
-                  {(pairing?.serverUrls ?? []).map((url) => (
-                    <div
-                      key={url}
-                      className="px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 font-mono text-xs select-all"
-                    >
-                      {url}
+            </div>
+          ) : (
+            <div className="space-y-4">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-6 items-center">
+                {/* QR Code */}
+                <div className="flex flex-col items-center justify-center p-5 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
+                  {loading || !pairing ? (
+                    <div className="w-52 h-52 flex items-center justify-center text-xs text-slate-500">
+                      Generating QR code...
                     </div>
-                  ))}
+                  ) : (
+                    <img
+                      src={pairing.qrDataUrl}
+                      alt="Desktop pairing QR code"
+                      className="w-52 h-52 rounded-xl bg-white p-2 shadow-sm"
+                    />
+                  )}
+                  <button
+                    onClick={generateCode}
+                    disabled={loading}
+                    className="mt-3 inline-flex items-center gap-1.5 text-xs font-semibold text-brand-600 dark:text-indigo-400 hover:underline"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+                    <span>Refresh QR & Code</span>
+                  </button>
                 </div>
-                <p className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400">
-                  Ensure both your Windows PC and Android phone are on the same Wi-Fi network.
-                </p>
+
+                {/* Manual Pairing Info */}
+                <div className="space-y-4">
+                  <div>
+                    <div className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                      6-Character Pairing Code
+                    </div>
+                    <div className="mt-1.5 flex items-center gap-2">
+                      <div className="px-4 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 font-mono text-2xl font-bold tracking-[0.25em] text-brand-600 dark:text-indigo-300">
+                        {pairing?.pairingCode ?? '------'}
+                      </div>
+                      <button
+                        onClick={copyCode}
+                        className="p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800"
+                        title="Copy pairing code"
+                      >
+                        {copied ? <Check className="w-4 h-4 text-emerald-500" /> : <Copy className="w-4 h-4" />}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div>
+                    <div className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                      Desktop Server URL (LAN Wi-Fi)
+                    </div>
+                    <div className="mt-1 space-y-1">
+                      {(pairing?.serverUrls ?? []).map((url) => (
+                        <div
+                          key={url}
+                          className="px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 font-mono text-xs select-all"
+                        >
+                          {url}
+                        </div>
+                      ))}
+                    </div>
+                    <p className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+                      Ensure both your Windows PC and Android phone are on the same Wi-Fi network.
+                    </p>
+                  </div>
+
+                  <div className="p-3 rounded-xl bg-indigo-50/80 dark:bg-indigo-500/10 border border-indigo-200/70 dark:border-indigo-500/20 text-xs text-slate-700 dark:text-slate-300 flex gap-2.5">
+                    <ShieldCheck className="w-4 h-4 text-brand-600 dark:text-indigo-400 shrink-0 mt-0.5" />
+                    <div>
+                      Clicking <strong>Call</strong> sends the phone number to your Android native dialer (<code>ACTION_DIAL</code>) so you confirm and place SIM calls safely without manual typing.
+                    </div>
+                  </div>
+                </div>
               </div>
 
-              <div className="p-3 rounded-xl bg-indigo-50/80 dark:bg-indigo-500/10 border border-indigo-200/70 dark:border-indigo-500/20 text-xs text-slate-700 dark:text-slate-300 flex gap-2.5">
-                <ShieldCheck className="w-4 h-4 text-brand-600 dark:text-indigo-400 shrink-0 mt-0.5" />
-                <div>
-                  Clicking <strong>Call</strong> sends the phone number to your Android native dialer (<code>ACTION_DIAL</code>) so you confirm and place SIM calls safely without manual typing.
-                </div>
+              <div className="flex items-center justify-between px-4 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-800 text-xs">
+                <span className="text-slate-600 dark:text-slate-300">
+                  Installing on a new phone? Scan a QR code to install the app directly.
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('INSTALL')}
+                  className="font-semibold text-brand-600 dark:text-indigo-400 hover:underline shrink-0 ml-2"
+                >
+                  Install App (.apk) →
+                </button>
               </div>
             </div>
-          </div>
+          )}
 
           {/* Paired Devices List */}
           <div>

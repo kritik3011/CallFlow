@@ -19,6 +19,15 @@ interface ConnectedDeviceSocket {
 
 const clientSocketsByUser = new Map<string, Set<WebSocket>>();
 const deviceSocketsById = new Map<string, ConnectedDeviceSocket>();
+const disconnectTimersByDeviceId = new Map<string, NodeJS.Timeout>();
+
+function clearDisconnectGrace(deviceId: string) {
+  const timer = disconnectTimersByDeviceId.get(deviceId);
+  if (timer) {
+    clearTimeout(timer);
+    disconnectTimersByDeviceId.delete(deviceId);
+  }
+}
 
 export function hashDeviceToken(token: string): string {
   return crypto.createHash('sha256').update(token).digest('hex');
@@ -58,10 +67,11 @@ export function getConnectedDeviceForUser(userId: string, preferredDeviceId?: st
 
 export function isDeviceLive(deviceId: string): boolean {
   const conn = deviceSocketsById.get(deviceId);
-  return Boolean(conn && conn.socket.readyState === WebSocket.OPEN);
+  return Boolean(conn && conn.socket.readyState === WebSocket.OPEN) || disconnectTimersByDeviceId.has(deviceId);
 }
 
 export function disconnectDeviceSocket(deviceId: string, reason = 'Device unpaired') {
+  clearDisconnectGrace(deviceId);
   const conn = deviceSocketsById.get(deviceId);
   if (conn) {
     try {
@@ -146,35 +156,41 @@ async function handleDeviceMessage(conn: ConnectedDeviceSocket, raw: string) {
   const payload = parsed.payload ?? {};
 
   if (type === 'HEARTBEAT' || type === 'PING') {
+    const prevBattery = conn.batteryLevel;
+    const prevNetwork = conn.networkType;
     conn.lastSeenAt = new Date();
     const battery = typeof payload.batteryLevel === 'number' ? payload.batteryLevel : conn.batteryLevel;
     const networkType = typeof payload.networkType === 'string' ? payload.networkType : conn.networkType;
     conn.batteryLevel = battery ?? null;
     conn.networkType = networkType ?? null;
 
-    await prisma.device.update({
-      where: { id: conn.deviceId },
-      data: {
-        status: DeviceStatus.CONNECTED,
-        lastSeenAt: conn.lastSeenAt,
-        ...(battery !== undefined ? { batteryLevel: battery } : {}),
-        ...(networkType !== undefined ? { networkType } : {}),
-        ...(payload.permissions ? { permissionsJson: payload.permissions as object } : {}),
-      },
-    });
+    await prisma.device
+      .update({
+        where: { id: conn.deviceId },
+        data: {
+          status: DeviceStatus.CONNECTED,
+          lastSeenAt: conn.lastSeenAt,
+          ...(battery !== undefined ? { batteryLevel: battery } : {}),
+          ...(networkType !== undefined ? { networkType } : {}),
+          ...(payload.permissions ? { permissionsJson: payload.permissions as object } : {}),
+        },
+      })
+      .catch(() => {});
 
     sendJson(conn.socket, { type: 'HEARTBEAT_ACK', timestamp: conn.lastSeenAt.toISOString() });
-    broadcastToUserClients(conn.userId, {
-      type: 'DEVICE_STATUS',
-      payload: {
-        deviceId: conn.deviceId,
-        deviceName: conn.deviceName,
-        status: DeviceStatus.CONNECTED,
-        batteryLevel: conn.batteryLevel,
-        networkType: conn.networkType,
-        lastSeenAt: conn.lastSeenAt.toISOString(),
-      },
-    });
+    if (prevBattery !== conn.batteryLevel || prevNetwork !== conn.networkType) {
+      broadcastToUserClients(conn.userId, {
+        type: 'DEVICE_STATUS',
+        payload: {
+          deviceId: conn.deviceId,
+          deviceName: conn.deviceName,
+          status: DeviceStatus.CONNECTED,
+          batteryLevel: conn.batteryLevel,
+          networkType: conn.networkType,
+          lastSeenAt: conn.lastSeenAt.toISOString(),
+        },
+      });
+    }
     return;
   }
 
@@ -382,17 +398,11 @@ export function attachWebSocketHub(server: HttpServer) {
     ws: WebSocket,
     deviceInfo: { id: string; userId: string; deviceName: string }
   ) => {
-    // Replace any older socket for the same deviceId
-    const existing = deviceSocketsById.get(deviceInfo.id);
-    if (existing && existing.socket !== ws) {
-      try {
-        existing.socket.close(4000, 'Superseded by newer phone connection');
-      } catch {
-        // ignore
-      }
-    }
-
     const now = new Date();
+    const wasInGraceWindow = disconnectTimersByDeviceId.has(deviceInfo.id);
+    clearDisconnectGrace(deviceInfo.id);
+
+    const existing = deviceSocketsById.get(deviceInfo.id);
     const conn: ConnectedDeviceSocket = {
       socket: ws,
       deviceId: deviceInfo.id,
@@ -400,7 +410,16 @@ export function attachWebSocketHub(server: HttpServer) {
       deviceName: deviceInfo.deviceName,
       lastSeenAt: now,
     };
+    // Register the new socket before closing the superseded socket so onClose skips DISCONNECTED broadcast
     deviceSocketsById.set(deviceInfo.id, conn);
+
+    if (existing && existing.socket !== ws) {
+      try {
+        existing.socket.close(4000, 'Superseded by newer phone connection');
+      } catch {
+        // ignore
+      }
+    }
 
     await prisma.device
       .update({
@@ -414,15 +433,17 @@ export function attachWebSocketHub(server: HttpServer) {
       payload: { deviceId: deviceInfo.id, deviceName: deviceInfo.deviceName, timestamp: now.toISOString() },
     });
 
-    broadcastToUserClients(deviceInfo.userId, {
-      type: 'DEVICE_STATUS',
-      payload: {
-        deviceId: deviceInfo.id,
-        deviceName: deviceInfo.deviceName,
-        status: DeviceStatus.CONNECTED,
-        lastSeenAt: now.toISOString(),
-      },
-    });
+    if (!wasInGraceWindow) {
+      broadcastToUserClients(deviceInfo.userId, {
+        type: 'DEVICE_STATUS',
+        payload: {
+          deviceId: deviceInfo.id,
+          deviceName: deviceInfo.deviceName,
+          status: DeviceStatus.CONNECTED,
+          lastSeenAt: now.toISOString(),
+        },
+      });
+    }
 
     ws.on('message', (buf: RawData) => {
       handleDeviceMessage(conn, buf.toString()).catch((err) => {
@@ -430,27 +451,36 @@ export function attachWebSocketHub(server: HttpServer) {
       });
     });
 
-    ws.on('close', async () => {
+    ws.on('close', () => {
       const current = deviceSocketsById.get(deviceInfo.id);
       if (current && current.socket === ws) {
         deviceSocketsById.delete(deviceInfo.id);
-        const closedAt = new Date();
-        await prisma.device
-          .update({
-            where: { id: deviceInfo.id },
-            data: { status: DeviceStatus.DISCONNECTED, lastSeenAt: closedAt },
-          })
-          .catch(() => {});
+        clearDisconnectGrace(deviceInfo.id);
 
-        broadcastToUserClients(deviceInfo.userId, {
-          type: 'DEVICE_STATUS',
-          payload: {
-            deviceId: deviceInfo.id,
-            deviceName: deviceInfo.deviceName,
-            status: DeviceStatus.DISCONNECTED,
-            lastSeenAt: closedAt.toISOString(),
-          },
-        });
+        // Wait 3s before marking/broadcasting DISCONNECTED so rapid mobile reconnects never flicker UI
+        const timer = setTimeout(async () => {
+          disconnectTimersByDeviceId.delete(deviceInfo.id);
+          if (deviceSocketsById.has(deviceInfo.id)) return;
+          const closedAt = new Date();
+          await prisma.device
+            .update({
+              where: { id: deviceInfo.id },
+              data: { status: DeviceStatus.DISCONNECTED, lastSeenAt: closedAt },
+            })
+            .catch(() => {});
+
+          broadcastToUserClients(deviceInfo.userId, {
+            type: 'DEVICE_STATUS',
+            payload: {
+              deviceId: deviceInfo.id,
+              deviceName: deviceInfo.deviceName,
+              status: DeviceStatus.DISCONNECTED,
+              lastSeenAt: closedAt.toISOString(),
+            },
+          });
+        }, 3000);
+        timer.unref();
+        disconnectTimersByDeviceId.set(deviceInfo.id, timer);
       }
     });
   };

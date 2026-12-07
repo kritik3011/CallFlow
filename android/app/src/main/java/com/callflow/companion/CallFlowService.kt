@@ -38,6 +38,7 @@ class CallFlowService : Service() {
 
     private var webSocket: WebSocket? = null
     private var isConnecting = false
+    private var isConnected = false
     private var shouldRun = true
 
     private var activeCallRequestId: String? = null
@@ -57,7 +58,9 @@ class CallFlowService : Service() {
     }
 
     private val reconnectRunnable = Runnable {
-        if (shouldRun) connectWebSocket()
+        if (shouldRun && !isConnected && !isConnecting) {
+            connectWebSocket(force = false)
+        }
     }
 
     override fun onCreate() {
@@ -73,13 +76,27 @@ class CallFlowService : Service() {
         when (intent?.action) {
             ACTION_DISCONNECT -> {
                 shouldRun = false
+                isConnected = false
+                isConnecting = false
+                mainHandler.removeCallbacks(heartbeatRunnable)
+                mainHandler.removeCallbacks(reconnectRunnable)
                 webSocket?.close(1000, "Disconnected by user")
+                webSocket = null
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
                 return START_NOT_STICKY
             }
-            ACTION_RECONNECT, ACTION_START, null -> {
-                connectWebSocket()
+            ACTION_RECONNECT -> {
+                connectWebSocket(force = true)
+            }
+            ACTION_START, null -> {
+                if (isConnected) {
+                    broadcastStatus("CONNECTED", "Connected to desktop")
+                } else if (isConnecting) {
+                    broadcastStatus("CONNECTING", "Connecting to desktop...")
+                } else {
+                    connectWebSocket(force = false)
+                }
             }
         }
         return START_STICKY
@@ -87,21 +104,31 @@ class CallFlowService : Service() {
 
     override fun onDestroy() {
         shouldRun = false
+        isConnected = false
+        isConnecting = false
         mainHandler.removeCallbacksAndMessages(null)
         unregisterPhoneStateMonitor()
         webSocket?.close(1000, "Service stopped")
+        webSocket = null
         super.onDestroy()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
-    private fun connectWebSocket() {
+    private fun connectWebSocket(force: Boolean = false) {
         val serverUrl = prefs.serverUrl?.trimEnd('/') ?: return
         val deviceToken = prefs.deviceToken ?: return
-        if (isConnecting) return
+        if (!force && (isConnected || isConnecting)) return
 
-        webSocket?.cancel()
+        mainHandler.removeCallbacks(reconnectRunnable)
+        mainHandler.removeCallbacks(heartbeatRunnable)
+
+        val previousSocket = webSocket
+        webSocket = null
+        isConnected = false
         isConnecting = true
+        previousSocket?.close(1000, "Reconnecting")
+
         broadcastStatus("CONNECTING", "Connecting to desktop...")
 
         val wsUrl = serverUrl
@@ -114,21 +141,29 @@ class CallFlowService : Service() {
             .build()
 
         webSocket = httpClient.newWebSocket(request, object : WebSocketListener() {
-            override fun onOpen(webSocket: WebSocket, response: Response) {
+            override fun onOpen(ws: WebSocket, response: Response) {
+                if (ws !== webSocket) return
                 isConnecting = false
+                isConnected = true
+                mainHandler.removeCallbacks(reconnectRunnable)
                 updateServiceNotification("Connected to CallFlow desktop")
                 broadcastStatus("CONNECTED", "Connected to desktop")
                 mainHandler.removeCallbacks(heartbeatRunnable)
                 mainHandler.post(heartbeatRunnable)
             }
 
-            override fun onMessage(webSocket: WebSocket, text: String) {
+            override fun onMessage(ws: WebSocket, text: String) {
+                if (ws !== webSocket) return
                 handleServerMessage(text)
             }
 
-            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+            override fun onClosed(ws: WebSocket, code: Int, reason: String) {
+                if (ws !== webSocket) return
+                webSocket = null
                 isConnecting = false
+                isConnected = false
                 mainHandler.removeCallbacks(heartbeatRunnable)
+                mainHandler.removeCallbacks(reconnectRunnable)
                 updateServiceNotification("Disconnected ($reason)")
                 broadcastStatus("DISCONNECTED", "Disconnected from desktop")
                 if (shouldRun && code != 4001) {
@@ -136,9 +171,13 @@ class CallFlowService : Service() {
                 }
             }
 
-            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+            override fun onFailure(ws: WebSocket, t: Throwable, response: Response?) {
+                if (ws !== webSocket) return
+                webSocket = null
                 isConnecting = false
+                isConnected = false
                 mainHandler.removeCallbacks(heartbeatRunnable)
+                mainHandler.removeCallbacks(reconnectRunnable)
                 updateServiceNotification("Reconnecting to desktop...")
                 broadcastStatus("DISCONNECTED", t.message ?: "Connection lost")
                 if (shouldRun) {
@@ -313,6 +352,7 @@ class CallFlowService : Service() {
     }
 
     private fun sendHeartbeat() {
+        if (!isConnected) return
         val bm = getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
         val battery = bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
         val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager

@@ -10,7 +10,7 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
-import { api, getApiErrorMessage } from '../api/client';
+import { API_BASE_URL, api, getApiErrorMessage } from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import { usePhone } from '../context/PhoneContext';
 import { useTheme } from '../context/ThemeContext';
@@ -163,13 +163,23 @@ export function SettingsPage() {
             </p>
           </div>
         </div>
-        <button
-          onClick={openPairModal}
-          className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-brand-600 hover:bg-brand-700 text-white text-xs font-semibold"
-        >
-          <QrCode className="w-4 h-4" />
-          <span>Open QR & Device Manager</span>
-        </button>
+        <div className="flex flex-wrap gap-2">
+          <a
+            href={`${API_BASE_URL}/devices/companion-apk`}
+            download="CallFlow-Companion.apk"
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-800"
+          >
+            <Download className="w-4 h-4" />
+            <span>Download Mobile App (.apk)</span>
+          </a>
+          <button
+            onClick={openPairModal}
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-brand-600 hover:bg-brand-700 text-white text-xs font-semibold"
+          >
+            <QrCode className="w-4 h-4" />
+            <span>Open QR & Device Manager</span>
+          </button>
+        </div>
       </div>
 
       {/* General & Appearance Preferences */}

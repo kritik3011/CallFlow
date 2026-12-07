@@ -112,7 +112,7 @@ npm run dev:web
 
 - **Default Seeded Admin Login**: `admin@callflow.local` / `Admin@123` *(change in production via Team settings)*
 
-### 3. Build & Run in Production Mode
+### 3. Build & Run in Production Mode (Standalone Server / Office LAN)
 ```powershell
 npm run build
 npm run start:prod
@@ -125,13 +125,54 @@ npm run package:win
 ```
 Generates the NSIS installer inside `release/`.
 
-### 5. Build Android Companion App
-Open `android/` in **Android Studio** (or build with Gradle + JDK 17 & Android SDK 35):
-```powershell
-cd android
-gradle assembleDebug
-```
-Install `android/app/build/outputs/apk/debug/app-debug.apk` on your Android 12+ phone, allow TCP port `14850` on your Private Wi-Fi firewall (or run `adb reverse tcp:14850 tcp:14850` over USB), and scan the QR code shown in CallFlow CRM (**Android Phone → Click to pair**).
+### 5. Install Android Companion App on Any Phone
+1. **Easiest (No USB / No Android Studio)**: In CallFlow CRM, click **Android Phone** (sidebar) → **2. Install App on Any Phone (.apk)**, scan the Download QR code with any Android phone's camera, and install `CallFlow-Companion.apk`.
+2. **Or build from source (`android/`)**:
+   ```powershell
+   cd android
+   gradle assembleDebug
+   # Copy to android/dist/CallFlow-Companion.apk so the CRM QR download serves the latest build
+   ```
+   Allow TCP port `14850` on your Private Wi-Fi firewall (or run `adb reverse tcp:14850 tcp:14850` over USB), then scan the **1. Pair Phone** QR code inside the app.
+
+---
+
+## Production Deployment (Including Database)
+
+### Option A — Dedicated PostgreSQL (Docker / Managed Postgres + Node Server)
+1. **Start PostgreSQL** (using the included `docker-compose.yml` or an external PostgreSQL 16 server):
+   ```powershell
+   docker compose up -d
+   ```
+2. **Create `.env` in `d:\callHandeler`** (copied from `.env.example`):
+   ```env
+   PORT=14850
+   NODE_ENV=production
+   USE_EMBEDDED_PG=false
+   DATABASE_URL="postgresql://postgres:postgres@127.0.0.1:5432/callflow_crm?schema=public"
+   JWT_ACCESS_SECRET="replace-with-random-64-char-secret"
+   JWT_REFRESH_SECRET="replace-with-another-random-64-char-secret"
+   CORS_ORIGIN="http://YOUR_SERVER_IP_OR_DOMAIN:14850"
+   ```
+3. **Push Prisma schema, seed initial data & build**:
+   ```powershell
+   npm install
+   npm --prefix backend install
+   npm --prefix frontend install
+   npm run prisma:generate
+   npm run prisma:push
+   npm run prisma:seed
+   npm run build
+   ```
+4. **Start the production server**:
+   ```powershell
+   npm run start:prod
+   ```
+   *(For internet/multi-office access outside Wi-Fi, place Nginx/Caddy with HTTPS/WSS in front of port `14850` so `https://` and `wss://` work over the internet.)*
+
+### Option B — Zero-Setup Windows Desktop / LAN Server (Embedded PostgreSQL)
+- Run `npm run start:prod` (with `USE_EMBEDDED_PG=true` or no external DB running) or install the Windows NSIS installer from `release/`.
+- Embedded PostgreSQL initializes automatically (`backend/.pgdata` in dev or `%APPDATA%\callflow-electron\pgdata` in packaged Electron) and pushes the Prisma schema on first launch.
 
 ---
 

@@ -12,6 +12,7 @@ uploads/
 android/.gradle/
 android/.kotlin/
 android/build/
+android/dist/
 android/app/build/
 android/local.properties
 .DS_Store

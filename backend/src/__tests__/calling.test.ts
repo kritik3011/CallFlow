@@ -92,14 +92,26 @@ describe('Calling Dispatch, Android Pairing & Disposition Flow', () => {
     expect(blockedRes.status).toBe(409);
     expect(blockedRes.body.error.code).toBe('PHONE_DISCONNECTED');
 
-    // 2. Generate pairing code & pair simulated Android device
+    // 2. Check APK download & generate pairing code -> pair simulated Android device
+    const apkInfoRes = await request(baseUrl)
+      .get('/api/devices/apk-info')
+      .set('Authorization', `Bearer ${accessToken}`);
+    expect(apkInfoRes.status).toBe(200);
+    expect(apkInfoRes.body.data.apkAvailable).toBe(true);
+    expect(apkInfoRes.body.data.apkQrDataUrl).toContain('data:image/png;base64,');
+
+    const apkDownloadRes = await request(baseUrl).get('/api/devices/companion-apk');
+    expect(apkDownloadRes.status).toBe(200);
+    expect(apkDownloadRes.headers['content-type']).toContain('application/vnd.android.package-archive');
+
     const codeRes = await request(baseUrl)
       .post('/api/devices/pairing-code')
       .set('Authorization', `Bearer ${accessToken}`);
     expect(codeRes.status).toBe(201);
-    const { pairingCode, qrDataUrl } = codeRes.body.data;
+    const { pairingCode, qrDataUrl, apkQrDataUrl } = codeRes.body.data;
     expect(pairingCode).toHaveLength(6);
     expect(qrDataUrl).toContain('data:image/png;base64,');
+    expect(apkQrDataUrl).toContain('data:image/png;base64,');
 
     const pairRes = await request(baseUrl)
       .post('/api/devices/pair')

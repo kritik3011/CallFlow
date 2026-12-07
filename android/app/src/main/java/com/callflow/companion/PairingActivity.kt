@@ -187,7 +187,7 @@ class PairingActivity : AppCompatActivity() {
                     prefs.pairedUserName = data.optJSONObject("user")?.optString("name") ?: "User"
 
                     val svcIntent = Intent(this, CallFlowService::class.java).apply {
-                        action = CallFlowService.ACTION_START
+                        action = CallFlowService.ACTION_RECONNECT
                     }
                     ContextCompat.startForegroundService(this, svcIntent)
                     Toast.makeText(this, "Paired successfully!", Toast.LENGTH_SHORT).show()

@@ -40,6 +40,10 @@
         "to": "backend/package.json"
       },
       {
+        "from": "../android/dist/CallFlow-Companion.apk",
+        "to": "android/CallFlow-Companion.apk"
+      },
+      {
         "from": "../backend/node_modules",
         "to": "backend/node_modules",
         "filter": [
