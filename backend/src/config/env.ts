@@ -23,6 +23,9 @@ const envSchema = z.object({
   JWT_REFRESH_EXPIRES_IN: z.string().default('7d'),
   MAX_UPLOAD_SIZE_MB: z.coerce.number().positive().default(20),
   CORS_ORIGIN: z.string().default('http://127.0.0.1:15173'),
+  PUBLIC_SERVER_URL: z.string().optional(),
+  RENDER_EXTERNAL_URL: z.string().optional(),
+  COMPANION_APK_URL: z.string().optional(),
 });
 
 export const env = envSchema.parse(process.env);

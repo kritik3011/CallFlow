@@ -78,20 +78,27 @@ function resolveCompanionApkPath(): string | null {
 devicesRouter.get('/companion-apk', (_req: Request, res: Response, next: NextFunction) => {
   try {
     const apkPath = resolveCompanionApkPath();
-    if (!apkPath) {
-      throw new AppError(
-        'Android companion APK is not built yet. Build d:\\callHandeler\\android first.',
-        404,
-        'APK_NOT_FOUND'
-      );
+    if (apkPath) {
+      const stat = fs.statSync(apkPath);
+      res.setHeader('Content-Type', 'application/vnd.android.package-archive');
+      res.setHeader('Content-Disposition', 'attachment; filename="CallFlow-Companion.apk"');
+      res.setHeader('Content-Length', String(stat.size));
+      res.setHeader('Cache-Control', 'no-store');
+      fs.createReadStream(apkPath).pipe(res);
+      return;
     }
 
-    const stat = fs.statSync(apkPath);
-    res.setHeader('Content-Type', 'application/vnd.android.package-archive');
-    res.setHeader('Content-Disposition', 'attachment; filename="CallFlow-Companion.apk"');
-    res.setHeader('Content-Length', String(stat.size));
-    res.setHeader('Cache-Control', 'no-store');
-    fs.createReadStream(apkPath).pipe(res);
+    const externalApkUrl = env.COMPANION_APK_URL?.trim();
+    if (externalApkUrl) {
+      res.redirect(302, externalApkUrl);
+      return;
+    }
+
+    throw new AppError(
+      'Android companion APK is not hosted on this server yet. Set COMPANION_APK_URL or upload CallFlow-Companion.apk.',
+      404,
+      'APK_NOT_FOUND'
+    );
   } catch (err) {
     next(err);
   }
@@ -229,6 +236,23 @@ devicesRouter.get('/', async (req: Request, res: Response, next: NextFunction) =
   }
 });
 
+function resolvePublicBaseUrls(): { serverUrls: string[]; wsUrls: string[] } {
+  const publicUrl = (env.PUBLIC_SERVER_URL || env.RENDER_EXTERNAL_URL || '').trim().replace(/\/+$/, '');
+  if (publicUrl) {
+    const wsUrl = `${publicUrl.replace(/^http/i, 'ws')}/ws/device`;
+    return {
+      serverUrls: [publicUrl],
+      wsUrls: [wsUrl],
+    };
+  }
+  const lanIps = getLocalLanIpv4Addresses();
+  const hostList = lanIps.length > 0 ? lanIps : ['127.0.0.1'];
+  return {
+    serverUrls: hostList.map((ip) => `http://${ip}:${env.PORT}`),
+    wsUrls: hostList.map((ip) => `ws://${ip}:${env.PORT}/ws/device`),
+  };
+}
+
 devicesRouter.post('/pairing-code', async (req: Request, res: Response, next: NextFunction) => {
   try {
     const pairingCode = generateReadablePairingCode();
@@ -245,10 +269,7 @@ devicesRouter.post('/pairing-code', async (req: Request, res: Response, next: Ne
     pairingByCode.set(pairingCode, session);
     pairingByToken.set(pairingToken, session);
 
-    const lanIps = getLocalLanIpv4Addresses();
-    const hostList = lanIps.length > 0 ? lanIps : ['127.0.0.1'];
-    const serverUrls = hostList.map((ip) => `http://${ip}:${env.PORT}`);
-    const wsUrls = hostList.map((ip) => `ws://${ip}:${env.PORT}/ws/device`);
+    const { serverUrls, wsUrls } = resolvePublicBaseUrls();
 
     const qrPayload = {
       app: 'CallFlowCRM',
@@ -271,8 +292,10 @@ devicesRouter.post('/pairing-code', async (req: Request, res: Response, next: Ne
     });
 
     const apkPath = resolveCompanionApkPath();
-    const apkDownloadUrl = `${serverUrls[0]}/api/devices/companion-apk`;
-    const apkQrDataUrl = apkPath
+    const externalApkUrl = env.COMPANION_APK_URL?.trim();
+    const apkAvailable = Boolean(apkPath || externalApkUrl);
+    const apkDownloadUrl = externalApkUrl || `${serverUrls[0]}/api/devices/companion-apk`;
+    const apkQrDataUrl = apkAvailable
       ? await QRCode.toDataURL(apkDownloadUrl, {
           width: 260,
           margin: 2,
@@ -291,7 +314,7 @@ devicesRouter.post('/pairing-code', async (req: Request, res: Response, next: Ne
         desktopName: os.hostname(),
         qrPayload,
         qrDataUrl,
-        apkAvailable: Boolean(apkPath),
+        apkAvailable,
         apkDownloadUrl,
         apkQrDataUrl,
       },
@@ -303,11 +326,12 @@ devicesRouter.post('/pairing-code', async (req: Request, res: Response, next: Ne
 
 devicesRouter.get('/apk-info', async (_req: Request, res: Response, next: NextFunction) => {
   try {
-    const lanIps = getLocalLanIpv4Addresses();
-    const host = lanIps[0] ?? '127.0.0.1';
+    const { serverUrls } = resolvePublicBaseUrls();
     const apkPath = resolveCompanionApkPath();
-    const apkDownloadUrl = `http://${host}:${env.PORT}/api/devices/companion-apk`;
-    const apkQrDataUrl = apkPath
+    const externalApkUrl = env.COMPANION_APK_URL?.trim();
+    const apkAvailable = Boolean(apkPath || externalApkUrl);
+    const apkDownloadUrl = externalApkUrl || `${serverUrls[0]}/api/devices/companion-apk`;
+    const apkQrDataUrl = apkAvailable
       ? await QRCode.toDataURL(apkDownloadUrl, {
           width: 260,
           margin: 2,
@@ -318,7 +342,7 @@ devicesRouter.get('/apk-info', async (_req: Request, res: Response, next: NextFu
     res.json({
       success: true,
       data: {
-        apkAvailable: Boolean(apkPath),
+        apkAvailable,
         fileSizeBytes: apkPath ? fs.statSync(apkPath).size : 0,
         apkDownloadUrl,
         apkQrDataUrl,

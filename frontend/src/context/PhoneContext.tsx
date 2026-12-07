@@ -1,5 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
-import { api, getApiErrorMessage, getStoredTokens } from '../api/client';
+import { API_BASE_URL, api, getApiErrorMessage, getStoredTokens } from '../api/client';
 import { useAuth } from './AuthContext';
 
 export interface PairedDeviceInfo {
@@ -60,6 +60,10 @@ function getWsClientUrl(accessToken: string): string {
     const base = window.electronAPI.backendUrl
       .replace(/\/api\/?$/, '')
       .replace(/^http/, 'ws');
+    return `${base}/ws/client?token=${encodeURIComponent(accessToken)}`;
+  }
+  if (/^https?:\/\//i.test(API_BASE_URL)) {
+    const base = API_BASE_URL.replace(/\/api\/?$/, '').replace(/^http/i, 'ws');
     return `${base}/ws/client?token=${encodeURIComponent(accessToken)}`;
   }
   if (isElectronFile) {

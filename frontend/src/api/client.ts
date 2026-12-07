@@ -12,8 +12,12 @@ declare global {
 }
 
 const isFileProtocol = typeof window !== 'undefined' && window.location.protocol === 'file:';
+const envApiUrl = (import.meta.env.VITE_API_URL as string | undefined)?.trim().replace(/\/+$/, '');
+const resolvedEnvApi = envApiUrl ? (envApiUrl.endsWith('/api') ? envApiUrl : `${envApiUrl}/api`) : undefined;
+
 export const API_BASE_URL =
   window.electronAPI?.backendUrl ??
+  resolvedEnvApi ??
   (isFileProtocol ? 'http://127.0.0.1:14850/api' : '/api');
 
 export const api = axios.create({

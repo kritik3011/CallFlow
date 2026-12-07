@@ -23,6 +23,11 @@ import { attachWebSocketHub } from './services/wsHub';
 
 export function createApp(dbMode: 'external' | 'embedded' = 'external') {
   const app = express();
+  app.set('trust proxy', 1);
+
+  const allowedOrigins = env.CORS_ORIGIN.split(',')
+    .map((o) => o.trim().replace(/\/+$/, ''))
+    .filter(Boolean);
 
   app.use(
     helmet({
@@ -33,7 +38,7 @@ export function createApp(dbMode: 'external' | 'embedded' = 'external') {
           scriptSrc: ["'self'", "'unsafe-inline'"],
           styleSrc: ["'self'", "'unsafe-inline'"],
           imgSrc: ["'self'", 'data:', 'blob:'],
-          connectSrc: ["'self'", 'ws:', 'wss:', 'http://127.0.0.1:*', 'http://localhost:*'],
+          connectSrc: ["'self'", 'https:', 'ws:', 'wss:', 'http://127.0.0.1:*', 'http://localhost:*'],
         },
       },
     })
@@ -41,9 +46,15 @@ export function createApp(dbMode: 'external' | 'embedded' = 'external') {
   app.use(
     cors({
       origin:
-        env.CORS_ORIGIN === '*'
+        env.CORS_ORIGIN.trim() === '*'
           ? true
-          : [env.CORS_ORIGIN, 'http://127.0.0.1:15173', 'http://localhost:15173', 'http://localhost:5173', 'app://.'],
+          : [
+              ...allowedOrigins,
+              'http://127.0.0.1:15173',
+              'http://localhost:15173',
+              'http://localhost:5173',
+              'app://.',
+            ],
       credentials: true,
     })
   );
