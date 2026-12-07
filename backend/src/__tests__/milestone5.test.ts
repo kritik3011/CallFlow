@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import request from 'supertest';
+import ExcelJS from 'exceljs';
 import { ensureDatabaseReady, stopEmbeddedDatabase } from '../db/embeddedPg';
 import { prisma } from '../db/prisma';
 import { ensureSeedData } from '../db/seed';
@@ -117,6 +118,35 @@ describe('Milestone 5: Follow-ups, Analytics, Team RBAC, Pipeline Settings & Bac
       .set('Authorization', `Bearer ${adminToken}`);
     expect(xlsxExport.status).toBe(200);
     expect(xlsxExport.headers['content-type']).toContain('spreadsheetml');
+
+    const leadsCsvExport = await request(app)
+      .get('/api/leads/export?format=csv')
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(leadsCsvExport.status).toBe(200);
+    expect(leadsCsvExport.headers['content-type']).toContain('text/csv');
+    expect(leadsCsvExport.text).toContain('Milestone 5 Lead');
+    expect(leadsCsvExport.text).toContain('CONVERTED');
+    expect(leadsCsvExport.text).toContain('Call back in 5m');
+    expect(leadsCsvExport.text).toContain('Enrolled');
+
+    const leadsXlsxExport = await request(app)
+      .get('/api/leads/export?format=xlsx')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .buffer(true)
+      .parse((res, cb) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (chunk) => chunks.push(Buffer.from(chunk)));
+        res.on('end', () => cb(null, Buffer.concat(chunks)));
+      });
+    expect(leadsXlsxExport.status).toBe(200);
+    expect(leadsXlsxExport.headers['content-disposition']).toContain('callflow-leads-updates-');
+
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(leadsXlsxExport.body);
+    expect(wb.worksheets.map((w) => w.name)).toEqual(['Leads Updates', 'Call Updates', 'Follow-Ups']);
+    expect(wb.getWorksheet('Leads Updates')?.getRow(2).values).toEqual(
+      expect.arrayContaining(['Milestone 5 Lead', 'CONVERTED', 'Enrolled', 'Call back in 5m'])
+    );
 
     // 4. Team RBAC
     const testSalesEmail = `sales_${Date.now()}@callflow.local`;
@@ -242,8 +272,40 @@ describe('Milestone 5: Follow-ups, Analytics, Team RBAC, Pipeline Settings & Bac
     expect(summaryAfterDelAll.status).toBe(200);
     expect(summaryAfterDelAll.body.data.totalLeads).toBe(0);
 
-    // Cleanup remaining test data
+    // 8. Per-ID Analytics overview & performance export for Admin
+    const perIdAnalyticsRes = await request(app)
+      .get(`/api/analytics/overview?userId=${salesUserId}`)
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(perIdAnalyticsRes.status).toBe(200);
+    expect(Array.isArray(perIdAnalyticsRes.body.data.allUsers)).toBe(true);
+    expect(perIdAnalyticsRes.body.data.allUsers.some((u: any) => u.id === salesUserId)).toBe(true);
+    expect(Array.isArray(perIdAnalyticsRes.body.data.recentCalls)).toBe(true);
+
+    const perfExportRes = await request(app)
+      .get('/api/analytics/export?type=performance&format=csv')
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(perfExportRes.status).toBe(200);
+    expect(perfExportRes.headers['content-type']).toContain('text/csv');
+
+    // 9. Admin Delete Team Member (Salesperson blocked, Admin cannot self-delete, Admin deletes member)
+    const forbiddenDelUser = await request(app)
+      .delete(`/api/team/users/${salesUserId}`)
+      .set('Authorization', `Bearer ${salesToken}`);
+    expect(forbiddenDelUser.status).toBe(403);
+
+    const selfDelUser = await request(app)
+      .delete(`/api/team/users/${adminLogin.body.data.user.id}`)
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(selfDelUser.status).toBe(400);
+    expect(selfDelUser.body.error.code).toBe('CANNOT_SELF_DELETE');
+
+    const delUserRes = await request(app)
+      .delete(`/api/team/users/${salesUserId}`)
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(delUserRes.status).toBe(200);
+    expect(delUserRes.body.data.deletedUserId).toBe(salesUserId);
+
+    // Cleanup remaining test data (salesUserId already deleted via API)
     await prisma.tag.delete({ where: { id: tagRes.body.data.id } });
-    await prisma.user.delete({ where: { id: salesUserId } });
   }, 30000);
 });

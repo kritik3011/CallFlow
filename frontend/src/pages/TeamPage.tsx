@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Check, Shield, UserPlus, Users, X } from 'lucide-react';
+import { AlertTriangle, Check, Shield, Trash2, UserPlus, Users, X } from 'lucide-react';
 import { api, getApiErrorMessage } from '../api/client';
 import { useAuth } from '../context/AuthContext';
 
@@ -18,10 +18,14 @@ export function TeamPage() {
   const { user } = useAuth();
   const canManage = user?.role === 'ADMIN' || user?.role === 'MANAGER';
 
+  const isAdmin = user?.role === 'ADMIN';
   const [members, setMembers] = useState<TeamMember[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [showCreate, setShowCreate] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<TeamMember | null>(null);
+  const [reassignToUserId, setReassignToUserId] = useState('');
+  const [deleting, setDeleting] = useState(false);
 
   const [form, setForm] = useState({
     name: '',
@@ -81,6 +85,24 @@ export function TeamPage() {
     }
   };
 
+  const handleDeleteMember = async () => {
+    if (!deleteTarget) return;
+    setDeleting(true);
+    setError('');
+    try {
+      await api.delete(`/team/users/${deleteTarget.id}`, {
+        params: reassignToUserId ? { reassignToUserId } : undefined,
+      });
+      setDeleteTarget(null);
+      setReassignToUserId('');
+      loadMembers();
+    } catch (err) {
+      setError(getApiErrorMessage(err, 'Unable to delete team member'));
+    } finally {
+      setDeleting(false);
+    }
+  };
+
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-4">
@@ -122,12 +144,13 @@ export function TeamPage() {
                 <th className="px-4 py-3">Total Calls</th>
                 <th className="px-4 py-3">View All Leads</th>
                 <th className="px-4 py-3">Account Status</th>
+                {isAdmin && <th className="px-4 py-3 text-right">Actions</th>}
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
               {loading ? (
                 <tr>
-                  <td colSpan={6} className="px-4 py-10 text-center text-slate-500">
+                  <td colSpan={isAdmin ? 7 : 6} className="px-4 py-10 text-center text-slate-500">
                     Loading team members...
                   </td>
                 </tr>
@@ -183,6 +206,26 @@ export function TeamPage() {
                         {m.isActive ? 'Active' : 'Inactive'}
                       </button>
                     </td>
+                    {isAdmin && (
+                      <td className="px-4 py-3 text-right">
+                        {m.id === user?.id ? (
+                          <span className="text-[11px] text-slate-400">You</span>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setReassignToUserId('');
+                              setDeleteTarget(m);
+                            }}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-rose-300 dark:border-rose-500/40 text-rose-700 dark:text-rose-300 text-xs font-semibold hover:bg-rose-50 dark:hover:bg-rose-500/10"
+                            title={`Delete ${m.name}`}
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>Delete</span>
+                          </button>
+                        )}
+                      </td>
+                    )}
                   </tr>
                 ))
               )}
@@ -190,6 +233,68 @@ export function TeamPage() {
           </table>
         </div>
       </div>
+
+      {deleteTarget && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl w-full max-w-md p-6 space-y-4 shadow-2xl">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-full bg-rose-100 text-rose-700 dark:bg-rose-500/20 dark:text-rose-300 flex items-center justify-center shrink-0">
+                  <AlertTriangle className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="font-bold text-base">Delete Team Member?</h3>
+                  <p className="text-xs text-slate-500">
+                    Delete <strong>{deleteTarget.name}</strong> ({deleteTarget.email})? Historical call logs are kept.
+                  </p>
+                </div>
+              </div>
+              <button onClick={() => setDeleteTarget(null)} className="text-slate-400">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold mb-1.5">
+                Reassign their {deleteTarget._count?.assignedLeads ?? 0} assigned lead(s) to (optional)
+              </label>
+              <select
+                value={reassignToUserId}
+                onChange={(e) => setReassignToUserId(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
+              >
+                <option value="">Leave Unassigned</option>
+                {members
+                  .filter((other) => other.id !== deleteTarget.id && other.isActive)
+                  .map((other) => (
+                    <option key={other.id} value={other.id}>
+                      {other.name} ({other.role})
+                    </option>
+                  ))}
+              </select>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setDeleteTarget(null)}
+                className="px-4 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-semibold"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={handleDeleteMember}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>{deleting ? 'Deleting...' : 'Confirm Delete Member'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {showCreate && (
         <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-sm flex items-center justify-center p-4">

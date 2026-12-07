@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import {
   AlertTriangle,
   ArrowUpDown,
+  Download,
   Eye,
   FileSpreadsheet,
   Filter,
@@ -17,6 +18,7 @@ import { api, getApiErrorMessage } from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import { usePhone } from '../context/PhoneContext';
 import { LeadDetailDrawer } from '../components/LeadDetailDrawer';
+import { downloadApiFile } from '../utils/download';
 
 interface LeadItem {
   id: string;
@@ -79,6 +81,7 @@ export function LeadsPage() {
   const [showDeleteAllModal, setShowDeleteAllModal] = useState(false);
   const [deletingAll, setDeletingAll] = useState(false);
   const [deleteAllError, setDeleteAllError] = useState('');
+  const [exportingExcel, setExportingExcel] = useState(false);
   const [bannerMessage, setBannerMessage] = useState('');
 
   const [form, setForm] = useState({
@@ -199,6 +202,28 @@ export function LeadsPage() {
     }
   };
 
+  const handleExportUpdatedExcel = async () => {
+    setExportingExcel(true);
+    try {
+      const savedFilename = await downloadApiFile('/leads/export', 'callflow-leads-updates.xlsx', {
+        format: 'xlsx',
+        search: search || undefined,
+        status: statusFilter || undefined,
+        courseId: courseFilter || undefined,
+        sourceId: sourceFilter || undefined,
+        dateFrom: dateFrom || undefined,
+        followUpDate: followUpFilter || undefined,
+        sortBy,
+        sortOrder,
+      });
+      setBannerMessage(`Saved "${savedFilename}" with all lead updates, statuses, call outcomes, and follow-ups.`);
+    } catch (err) {
+      setBannerMessage(getApiErrorMessage(err, 'Unable to download Excel file'));
+    } finally {
+      setExportingExcel(false);
+    }
+  };
+
   return (
     <div className="space-y-5">
       {bannerMessage && (
@@ -289,6 +314,16 @@ export function LeadsPage() {
           >
             <FileSpreadsheet className="w-4 h-4" />
             <span>Import Excel</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleExportUpdatedExcel}
+            disabled={exportingExcel || totalCount === 0}
+            title="Download updated Excel workbook (.xlsx) with Phone No, Name, Status, Call Outcomes & Follow-Ups"
+            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold disabled:opacity-40"
+          >
+            <Download className="w-4 h-4" />
+            <span>{exportingExcel ? 'Preparing Excel...' : 'Download Excel Updates'}</span>
           </button>
           <button
             onClick={() => setShowAdd(true)}

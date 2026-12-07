@@ -11,6 +11,7 @@ import {
 } from '@prisma/client';
 import { requireAuth } from '../middleware/auth';
 import { prisma } from '../db/prisma';
+import { csvEscape, generateLeadsUpdatesExport } from '../services/leadExport.service';
 
 export const analyticsRouter = Router();
 analyticsRouter.use(requireAuth);
@@ -79,7 +80,7 @@ analyticsRouter.get('/overview', async (req: Request, res: Response, next: NextF
       ...(dateRange ? { completedAt: dateRange } : {}),
     };
 
-    const [calls, leads, completedFollowUps, users] = await Promise.all([
+    const [calls, leads, completedFollowUps, allUsers, recentCalls] = await Promise.all([
       prisma.callLog.findMany({
         where: callWhere,
         select: {
@@ -98,7 +99,7 @@ analyticsRouter.get('/overview', async (req: Request, res: Response, next: NextF
               source: { select: { name: true } },
             },
           },
-          user: { select: { id: true, name: true, role: true } },
+          user: { select: { id: true, name: true, email: true, role: true } },
         },
         orderBy: { startedAt: 'asc' },
       }),
@@ -118,9 +119,28 @@ analyticsRouter.get('/overview', async (req: Request, res: Response, next: NextF
         select: { id: true, assignedToId: true },
       }),
       prisma.user.findMany({
-        where: filterUserId ? { id: filterUserId } : { isActive: true },
-        select: { id: true, name: true, role: true },
-        orderBy: { name: 'asc' },
+        where: canViewAll ? undefined : { id: req.user!.id },
+        select: { id: true, name: true, email: true, role: true, isActive: true },
+        orderBy: [{ role: 'asc' }, { name: 'asc' }],
+      }),
+      prisma.callLog.findMany({
+        where: callWhere,
+        orderBy: { startedAt: 'desc' },
+        take: 100,
+        select: {
+          id: true,
+          phoneNumber: true,
+          normalizedPhone: true,
+          direction: true,
+          state: true,
+          dataSource: true,
+          startedAt: true,
+          durationSeconds: true,
+          outcome: true,
+          notes: true,
+          lead: { select: { id: true, name: true } },
+          user: { select: { id: true, name: true, email: true, role: true } },
+        },
       }),
     ]);
 
@@ -147,14 +167,21 @@ analyticsRouter.get('/overview', async (req: Request, res: Response, next: NextF
 
     const courseStatsMap = new Map<string, { courseName: string; totalCalls: number; answeredCalls: number; leadsCount: number; conversions: number }>();
     const sourceStatsMap = new Map<string, { sourceName: string; totalCalls: number; answeredCalls: number; leadsCount: number; conversions: number }>();
+    const users = filterUserId ? allUsers.filter((u) => u.id === filterUserId) : allUsers;
+
     const userStatsMap = new Map<
       string,
       {
         userId: string;
         name: string;
+        email: string;
         role: string;
+        isActive: boolean;
         totalCalls: number;
         answeredCalls: number;
+        missedCalls: number;
+        incomingCalls: number;
+        outgoingCalls: number;
         totalTalkTimeSeconds: number;
         contactedLeadIds: Set<string>;
         interestedLeads: number;
@@ -167,9 +194,14 @@ analyticsRouter.get('/overview', async (req: Request, res: Response, next: NextF
       userStatsMap.set(u.id, {
         userId: u.id,
         name: u.name,
+        email: u.email,
         role: u.role,
+        isActive: u.isActive,
         totalCalls: 0,
         answeredCalls: 0,
+        missedCalls: 0,
+        incomingCalls: 0,
+        outgoingCalls: 0,
         totalTalkTimeSeconds: 0,
         contactedLeadIds: new Set<string>(),
         interestedLeads: 0,
@@ -237,6 +269,9 @@ analyticsRouter.get('/overview', async (req: Request, res: Response, next: NextF
         if (uStat) {
           uStat.totalCalls++;
           if (answered) uStat.answeredCalls++;
+          if (c.state === CallState.MISSED || c.state === CallState.REJECTED) uStat.missedCalls++;
+          if (c.direction === CallDirection.INCOMING) uStat.incomingCalls++;
+          else uStat.outgoingCalls++;
           uStat.totalTalkTimeSeconds += c.durationSeconds;
           if (c.leadId) uStat.contactedLeadIds.add(c.leadId);
         }
@@ -303,9 +338,14 @@ analyticsRouter.get('/overview', async (req: Request, res: Response, next: NextF
       return {
         userId: u.userId,
         name: u.name,
+        email: u.email,
         role: u.role,
+        isActive: u.isActive,
         totalCalls: u.totalCalls,
         answeredCalls: u.answeredCalls,
+        missedCalls: u.missedCalls,
+        incomingCalls: u.incomingCalls,
+        outgoingCalls: u.outgoingCalls,
         answerRatePercent: u.totalCalls > 0 ? Number(((u.answeredCalls / u.totalCalls) * 100).toFixed(1)) : 0,
         totalTalkTimeSeconds: u.totalTalkTimeSeconds,
         avgCallDurationSeconds: u.totalCalls > 0 ? Math.round(u.totalTalkTimeSeconds / u.totalCalls) : 0,
@@ -339,7 +379,9 @@ analyticsRouter.get('/overview', async (req: Request, res: Response, next: NextF
         dailyActivity: Array.from(dailyMap.values()),
         weeklyActivity: Array.from(weeklyMap.values()),
         hourlyActivity: hourlyBuckets,
+        allUsers,
         bySalesperson,
+        recentCalls,
         byCourse: Array.from(courseStatsMap.values()).sort((a, b) => b.totalCalls - a.totalCalls),
         bySource: Array.from(sourceStatsMap.values()).sort((a, b) => b.totalCalls - a.totalCalls),
       },
@@ -349,37 +391,57 @@ analyticsRouter.get('/overview', async (req: Request, res: Response, next: NextF
   }
 });
 
-function csvEscape(v: unknown): string {
-  const str = String(v ?? '');
-  if (str.includes(',') || str.includes('"') || str.includes('\n')) {
-    return `"${str.replace(/"/g, '""')}"`;
-  }
-  return str;
-}
-
 analyticsRouter.get('/export', async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const type = req.query.type === 'leads' ? 'leads' : 'calls';
+    const type =
+      req.query.type === 'leads'
+        ? 'leads'
+        : req.query.type === 'performance'
+          ? 'performance'
+          : 'calls';
     const format = req.query.format === 'csv' ? 'csv' : 'xlsx';
     const canViewAll =
       req.user!.role === UserRole.ADMIN ||
       req.user!.role === UserRole.MANAGER ||
       req.user!.canViewAllLeads;
 
+    const filterUserId =
+      canViewAll && typeof req.query.userId === 'string' && req.query.userId.trim()
+        ? req.query.userId.trim()
+        : !canViewAll
+          ? req.user!.id
+          : undefined;
+    const dateRange = parseDateRange(req.query.dateFrom, req.query.dateTo);
+
+    if (type === 'leads') {
+      const leadWhere: Prisma.LeadWhereInput = {
+        ...(filterUserId ? { assignedToId: filterUserId } : {}),
+        ...(dateRange ? { createdAt: dateRange } : {}),
+      };
+      const result = await generateLeadsUpdatesExport(leadWhere, format);
+      res.setHeader('Content-Type', result.contentType);
+      res.setHeader('Content-Disposition', `attachment; filename="${result.filename}"`);
+      res.send(result.buffer);
+      return;
+    }
+
     let headers: string[] = [];
     let rows: Array<Array<string | number>> = [];
 
     if (type === 'calls') {
       const calls = await prisma.callLog.findMany({
-        where: !canViewAll ? { userId: req.user!.id } : undefined,
+        where: {
+          ...(filterUserId ? { userId: filterUserId } : {}),
+          ...(dateRange ? { startedAt: dateRange } : {}),
+        },
         orderBy: { startedAt: 'desc' },
         take: 10000,
         include: {
           lead: { select: { name: true } },
-          user: { select: { name: true } },
+          user: { select: { name: true, email: true } },
         },
       });
-      headers = ['Date', 'Lead Name', 'Phone', 'Direction', 'State', 'Duration (s)', 'Outcome', 'Data Source', 'Salesperson', 'Notes'];
+      headers = ['Date', 'Lead Name', 'Phone', 'Direction', 'State', 'Duration (s)', 'Outcome', 'Data Source', 'Salesperson', 'Salesperson Email', 'Notes'];
       rows = calls.map((c) => [
         c.startedAt.toISOString(),
         c.lead?.name ?? 'Unlinked',
@@ -390,33 +452,51 @@ analyticsRouter.get('/export', async (req: Request, res: Response, next: NextFun
         c.outcome ?? '',
         c.dataSource,
         c.user?.name ?? '',
+        c.user?.email ?? '',
         c.notes ?? '',
       ]);
-    } else {
-      const leads = await prisma.lead.findMany({
-        where: !canViewAll ? { assignedToId: req.user!.id } : undefined,
-        orderBy: { createdAt: 'desc' },
-        take: 25000,
-        include: {
-          course: { select: { name: true } },
-          source: { select: { name: true } },
-          assignedTo: { select: { name: true } },
-        },
+    } else if (type === 'performance') {
+      const users = await prisma.user.findMany({
+        where: filterUserId ? { id: filterUserId } : canViewAll ? undefined : { id: req.user!.id },
+        select: { id: true, name: true, email: true, role: true },
+        orderBy: { name: 'asc' },
       });
-      headers = ['Name', 'Phone', 'Email', 'Course', 'Source', 'Status', 'City', 'Call Count', 'Last Outcome', 'Assigned To', 'Created At'];
-      rows = leads.map((l) => [
-        l.name,
-        l.normalizedPhone,
-        l.email ?? '',
-        l.course?.name ?? '',
-        l.source?.name ?? '',
-        l.status,
-        l.city ?? '',
-        l.callCount,
-        l.lastCallOutcome ?? '',
-        l.assignedTo?.name ?? '',
-        l.createdAt.toISOString(),
+      const [calls, leads] = await Promise.all([
+        prisma.callLog.findMany({
+          where: {
+            ...(filterUserId ? { userId: filterUserId } : {}),
+            ...(dateRange ? { startedAt: dateRange } : {}),
+          },
+          select: { userId: true, state: true, durationSeconds: true, leadId: true },
+        }),
+        prisma.lead.findMany({
+          where: {
+            ...(filterUserId ? { assignedToId: filterUserId } : {}),
+            ...(dateRange ? { createdAt: dateRange } : {}),
+          },
+          select: { assignedToId: true, status: true, callCount: true },
+        }),
       ]);
+      headers = ['User ID', 'Name', 'Email', 'Role', 'Total Calls', 'Answered Calls', 'Total Talk Time (s)', 'Avg Duration (s)', 'Assigned Leads', 'Conversions'];
+      rows = users.map((u) => {
+        const uCalls = calls.filter((c) => c.userId === u.id);
+        const answered = uCalls.filter((c) => isAnsweredCall(c)).length;
+        const talkSec = uCalls.reduce((acc, c) => acc + c.durationSeconds, 0);
+        const uLeads = leads.filter((l) => l.assignedToId === u.id);
+        const conv = uLeads.filter((l) => l.status === LeadStatus.CONVERTED).length;
+        return [
+          u.id,
+          u.name,
+          u.email,
+          u.role,
+          uCalls.length,
+          answered,
+          talkSec,
+          uCalls.length > 0 ? Math.round(talkSec / uCalls.length) : 0,
+          uLeads.length,
+          conv,
+        ];
+      });
     }
 
     if (format === 'csv') {
@@ -428,7 +508,7 @@ analyticsRouter.get('/export', async (req: Request, res: Response, next: NextFun
     }
 
     const wb = new ExcelJS.Workbook();
-    const sheet = wb.addWorksheet(type === 'calls' ? 'Call History' : 'Leads');
+    const sheet = wb.addWorksheet(type === 'calls' ? 'Call History' : 'Salesperson Performance');
     sheet.addRow(headers);
     sheet.getRow(1).font = { bold: true };
     for (const r of rows) {

@@ -6,6 +6,7 @@ import { prisma } from '../db/prisma';
 import { AppError } from '../middleware/errorHandler';
 import { normalizeIndianPhone } from '../services/phone.service';
 import { broadcastToUserClients } from '../services/wsHub';
+import { generateLeadsUpdatesExport } from '../services/leadExport.service';
 
 export const leadsRouter = Router();
 leadsRouter.use(requireAuth);
@@ -26,109 +27,114 @@ function assertCanAccessLead(user: Express.Request['user'], assignedToId: string
   }
 }
 
+function buildLeadQueryOptions(user: Express.Request['user'], query: Request['query']) {
+  const search = typeof query.search === 'string' ? query.search.trim() : '';
+  const status = typeof query.status === 'string' ? query.status.trim() : '';
+  const courseId = typeof query.courseId === 'string' ? query.courseId.trim() : '';
+  const sourceId = typeof query.sourceId === 'string' ? query.sourceId.trim() : '';
+  const assignedToId = typeof query.assignedToId === 'string' ? query.assignedToId.trim() : '';
+  const dateFrom = typeof query.dateFrom === 'string' ? query.dateFrom.trim() : '';
+  const dateTo = typeof query.dateTo === 'string' ? query.dateTo.trim() : '';
+  const followUpDate = typeof query.followUpDate === 'string' ? query.followUpDate.trim() : '';
+  const pendingOnly = query.pendingOnly === 'true';
+
+  const sortByRaw = typeof query.sortBy === 'string' ? query.sortBy : 'createdAt';
+  const sortOrder: Prisma.SortOrder = query.sortOrder === 'asc' ? 'asc' : 'desc';
+
+  const allowedSortFields: Record<string, Prisma.LeadOrderByWithRelationInput> = {
+    createdAt: { createdAt: sortOrder },
+    updatedAt: { updatedAt: sortOrder },
+    name: { name: sortOrder },
+    status: { status: sortOrder },
+    lastCallAt: { lastCallAt: sortOrder },
+    nextFollowUpAt: { nextFollowUpAt: sortOrder },
+    callCount: { callCount: sortOrder },
+  };
+  const orderBy = allowedSortFields[sortByRaw] ?? { createdAt: 'desc' };
+
+  const andFilters: Prisma.LeadWhereInput[] = [buildLeadScopeWhere(user)];
+
+  if (status && Object.values(LeadStatus).includes(status as LeadStatus)) {
+    andFilters.push({ status: status as LeadStatus });
+  }
+  if (courseId) andFilters.push({ courseId });
+  if (sourceId) andFilters.push({ sourceId });
+  if (
+    assignedToId &&
+    (user!.role === UserRole.ADMIN || user!.role === UserRole.MANAGER || user!.canViewAllLeads)
+  ) {
+    andFilters.push({ assignedToId });
+  }
+  if (pendingOnly) {
+    andFilters.push({ callCount: 0 });
+  }
+
+  if (dateFrom || dateTo) {
+    const createdAt: Prisma.DateTimeFilter = {};
+    if (dateFrom) {
+      const d = new Date(dateFrom);
+      if (!Number.isNaN(d.getTime())) {
+        d.setHours(0, 0, 0, 0);
+        createdAt.gte = d;
+      }
+    }
+    if (dateTo) {
+      const d = new Date(dateTo);
+      if (!Number.isNaN(d.getTime())) {
+        d.setHours(23, 59, 59, 999);
+        createdAt.lte = d;
+      }
+    }
+    if (createdAt.gte || createdAt.lte) {
+      andFilters.push({ createdAt });
+    }
+  }
+
+  if (followUpDate) {
+    const now = new Date();
+    const startToday = new Date(now);
+    startToday.setHours(0, 0, 0, 0);
+    const endToday = new Date(now);
+    endToday.setHours(23, 59, 59, 999);
+
+    if (followUpDate === 'today') {
+      andFilters.push({ nextFollowUpAt: { gte: startToday, lte: endToday } });
+    } else if (followUpDate === 'overdue') {
+      andFilters.push({ nextFollowUpAt: { lt: now } });
+    } else if (followUpDate === 'upcoming') {
+      andFilters.push({ nextFollowUpAt: { gt: endToday } });
+    } else {
+      const parsed = new Date(followUpDate);
+      if (!Number.isNaN(parsed.getTime())) {
+        const s = new Date(parsed);
+        s.setHours(0, 0, 0, 0);
+        const e = new Date(parsed);
+        e.setHours(23, 59, 59, 999);
+        andFilters.push({ nextFollowUpAt: { gte: s, lte: e } });
+      }
+    }
+  }
+
+  if (search) {
+    andFilters.push({
+      OR: [
+        { name: { contains: search, mode: 'insensitive' } },
+        { rawPhone: { contains: search, mode: 'insensitive' } },
+        { normalizedPhone: { contains: search, mode: 'insensitive' } },
+        { email: { contains: search, mode: 'insensitive' } },
+        { city: { contains: search, mode: 'insensitive' } },
+      ],
+    });
+  }
+
+  return { where: { AND: andFilters } as Prisma.LeadWhereInput, orderBy };
+}
+
 leadsRouter.get('/', async (req: Request, res: Response, next: NextFunction) => {
   try {
     const page = Math.max(1, Number(req.query.page || 1));
     const pageSize = Math.min(100, Math.max(1, Number(req.query.pageSize || 20)));
-    const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
-    const status = typeof req.query.status === 'string' ? req.query.status.trim() : '';
-    const courseId = typeof req.query.courseId === 'string' ? req.query.courseId.trim() : '';
-    const sourceId = typeof req.query.sourceId === 'string' ? req.query.sourceId.trim() : '';
-    const assignedToId = typeof req.query.assignedToId === 'string' ? req.query.assignedToId.trim() : '';
-    const dateFrom = typeof req.query.dateFrom === 'string' ? req.query.dateFrom.trim() : '';
-    const dateTo = typeof req.query.dateTo === 'string' ? req.query.dateTo.trim() : '';
-    const followUpDate = typeof req.query.followUpDate === 'string' ? req.query.followUpDate.trim() : '';
-    const pendingOnly = req.query.pendingOnly === 'true';
-
-    const sortByRaw = typeof req.query.sortBy === 'string' ? req.query.sortBy : 'createdAt';
-    const sortOrder: Prisma.SortOrder = req.query.sortOrder === 'asc' ? 'asc' : 'desc';
-
-    const allowedSortFields: Record<string, Prisma.LeadOrderByWithRelationInput> = {
-      createdAt: { createdAt: sortOrder },
-      name: { name: sortOrder },
-      status: { status: sortOrder },
-      lastCallAt: { lastCallAt: sortOrder },
-      nextFollowUpAt: { nextFollowUpAt: sortOrder },
-      callCount: { callCount: sortOrder },
-    };
-    const orderBy = allowedSortFields[sortByRaw] ?? { createdAt: 'desc' };
-
-    const andFilters: Prisma.LeadWhereInput[] = [buildLeadScopeWhere(req.user)];
-
-    if (status && Object.values(LeadStatus).includes(status as LeadStatus)) {
-      andFilters.push({ status: status as LeadStatus });
-    }
-    if (courseId) andFilters.push({ courseId });
-    if (sourceId) andFilters.push({ sourceId });
-    if (
-      assignedToId &&
-      (req.user!.role === UserRole.ADMIN || req.user!.role === UserRole.MANAGER || req.user!.canViewAllLeads)
-    ) {
-      andFilters.push({ assignedToId });
-    }
-    if (pendingOnly) {
-      andFilters.push({ callCount: 0 });
-    }
-
-    if (dateFrom || dateTo) {
-      const createdAt: Prisma.DateTimeFilter = {};
-      if (dateFrom) {
-        const d = new Date(dateFrom);
-        if (!Number.isNaN(d.getTime())) {
-          d.setHours(0, 0, 0, 0);
-          createdAt.gte = d;
-        }
-      }
-      if (dateTo) {
-        const d = new Date(dateTo);
-        if (!Number.isNaN(d.getTime())) {
-          d.setHours(23, 59, 59, 999);
-          createdAt.lte = d;
-        }
-      }
-      if (createdAt.gte || createdAt.lte) {
-        andFilters.push({ createdAt });
-      }
-    }
-
-    if (followUpDate) {
-      const now = new Date();
-      const startToday = new Date(now);
-      startToday.setHours(0, 0, 0, 0);
-      const endToday = new Date(now);
-      endToday.setHours(23, 59, 59, 999);
-
-      if (followUpDate === 'today') {
-        andFilters.push({ nextFollowUpAt: { gte: startToday, lte: endToday } });
-      } else if (followUpDate === 'overdue') {
-        andFilters.push({ nextFollowUpAt: { lt: now } });
-      } else if (followUpDate === 'upcoming') {
-        andFilters.push({ nextFollowUpAt: { gt: endToday } });
-      } else {
-        const parsed = new Date(followUpDate);
-        if (!Number.isNaN(parsed.getTime())) {
-          const s = new Date(parsed);
-          s.setHours(0, 0, 0, 0);
-          const e = new Date(parsed);
-          e.setHours(23, 59, 59, 999);
-          andFilters.push({ nextFollowUpAt: { gte: s, lte: e } });
-        }
-      }
-    }
-
-    if (search) {
-      andFilters.push({
-        OR: [
-          { name: { contains: search, mode: 'insensitive' } },
-          { rawPhone: { contains: search, mode: 'insensitive' } },
-          { normalizedPhone: { contains: search, mode: 'insensitive' } },
-          { email: { contains: search, mode: 'insensitive' } },
-          { city: { contains: search, mode: 'insensitive' } },
-        ],
-      });
-    }
-
-    const where: Prisma.LeadWhereInput = { AND: andFilters };
+    const { where, orderBy } = buildLeadQueryOptions(req.user, req.query);
 
     const [items, total] = await Promise.all([
       prisma.lead.findMany({
@@ -277,6 +283,20 @@ leadsRouter.get('/summary', async (req: Request, res: Response, next: NextFuncti
         nextLeadsToCall,
       },
     });
+  } catch (err) {
+    next(err);
+  }
+});
+
+leadsRouter.get('/export', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const format = req.query.format === 'csv' ? 'csv' : 'xlsx';
+    const { where, orderBy } = buildLeadQueryOptions(req.user, req.query);
+    const result = await generateLeadsUpdatesExport(where, format, orderBy);
+
+    res.setHeader('Content-Type', result.contentType);
+    res.setHeader('Content-Disposition', `attachment; filename="${result.filename}"`);
+    res.send(result.buffer);
   } catch (err) {
     next(err);
   }

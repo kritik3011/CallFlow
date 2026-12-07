@@ -5,6 +5,7 @@ import { requireAuth, requireRole } from '../middleware/auth';
 import { prisma } from '../db/prisma';
 import { AppError } from '../middleware/errorHandler';
 import { hashPassword } from '../services/auth.service';
+import { disconnectDeviceSocket } from '../services/wsHub';
 
 export const teamRouter = Router();
 teamRouter.use(requireAuth);
@@ -202,6 +203,74 @@ teamRouter.post(
         success: true,
         data: { updatedCount: result, assignedTo: { id: targetUser.id, name: targetUser.name } },
       });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+teamRouter.delete(
+  '/users/:id',
+  requireRole(UserRole.ADMIN),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const targetId = String(req.params.id);
+      if (targetId === req.user!.id) {
+        throw new AppError('You cannot delete your own Administrator account', 400, 'CANNOT_SELF_DELETE');
+      }
+
+      const target = await prisma.user.findUnique({
+        where: { id: targetId },
+        include: { devices: { select: { id: true } } },
+      });
+      if (!target) {
+        throw new AppError('Team member not found', 404, 'USER_NOT_FOUND');
+      }
+
+      const reassignToUserId =
+        typeof req.query.reassignToUserId === 'string' && req.query.reassignToUserId.trim()
+          ? req.query.reassignToUserId.trim()
+          : null;
+
+      if (reassignToUserId) {
+        if (reassignToUserId === targetId) {
+          throw new AppError('Cannot reassign leads to the member being deleted', 400, 'INVALID_REASSIGN');
+        }
+        const dest = await prisma.user.findUnique({ where: { id: reassignToUserId } });
+        if (!dest || !dest.isActive) {
+          throw new AppError('Reassignment target user is missing or inactive', 400, 'INVALID_USER');
+        }
+      }
+
+      for (const dev of target.devices) {
+        disconnectDeviceSocket(dev.id, 'Owner account removed');
+      }
+
+      const summary = await prisma.$transaction(async (tx) => {
+        let reassignedLeads = 0;
+        if (reassignToUserId) {
+          const moved = await tx.lead.updateMany({
+            where: { assignedToId: targetId },
+            data: { assignedToId: reassignToUserId },
+          });
+          reassignedLeads = moved.count;
+        }
+
+        await tx.user.delete({ where: { id: targetId } });
+
+        await tx.activityLog.create({
+          data: {
+            userId: req.user!.id,
+            actionType: 'TEAM_MEMBER_DELETED',
+            title: `Deleted team member ${target.name} (${target.email})`,
+            metadata: { deletedUserId: targetId, reassignedLeads, reassignToUserId },
+          },
+        });
+
+        return { deletedUserId: targetId, deletedName: target.name, reassignedLeads };
+      });
+
+      res.json({ success: true, data: summary });
     } catch (err) {
       next(err);
     }

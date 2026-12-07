@@ -5,6 +5,7 @@ import {
   CalendarClock,
   CheckCircle2,
   Clock,
+  Download,
   Eye,
   FileSpreadsheet,
   PhoneCall,
@@ -22,6 +23,7 @@ import { api, getApiErrorMessage } from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import { usePhone } from '../context/PhoneContext';
 import { LeadDetailDrawer } from '../components/LeadDetailDrawer';
+import { downloadApiFile } from '../utils/download';
 
 interface DashboardSummary {
   totalLeads: number;
@@ -76,6 +78,7 @@ export function DashboardPage() {
   const [resetting, setResetting] = useState(false);
   const [resetError, setResetError] = useState('');
   const [resetMessage, setResetMessage] = useState('');
+  const [exportingExcel, setExportingExcel] = useState(false);
 
   const canReset = user?.role === 'ADMIN' || user?.role === 'MANAGER';
 
@@ -109,6 +112,20 @@ export function DashboardPage() {
       return;
     }
     await startCall({ leadId, leadName: name, phoneNumber: phone, mode: 'ANDROID' });
+  };
+
+  const handleDownloadUpdatedExcel = async () => {
+    setExportingExcel(true);
+    try {
+      const filename = await downloadApiFile('/leads/export', 'callflow-leads-updates.xlsx', {
+        format: 'xlsx',
+      });
+      setResetMessage(`Saved "${filename}" directly to your computer with all updated lead data.`);
+    } catch (err) {
+      setResetMessage(getApiErrorMessage(err, 'Unable to download Excel updates'));
+    } finally {
+      setExportingExcel(false);
+    }
   };
 
   const handleResetDashboard = async () => {
@@ -237,6 +254,16 @@ export function DashboardPage() {
           >
             <FileSpreadsheet className="w-4 h-4" />
             <span>Import Excel</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleDownloadUpdatedExcel}
+            disabled={exportingExcel || (summary?.totalLeads ?? 0) === 0}
+            title="Download updated Excel workbook (.xlsx) with Phone No, Name, Status, Call Outcomes & Follow-Ups"
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-indigo-300 dark:border-indigo-500/40 bg-indigo-50 dark:bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-500/20 text-sm font-semibold shadow-sm disabled:opacity-40"
+          >
+            <Download className="w-4 h-4" />
+            <span>{exportingExcel ? 'Preparing Excel...' : 'Download Excel Updates'}</span>
           </button>
         </div>
       </div>
