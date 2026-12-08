@@ -1,5 +1,7 @@
 node_modules/
-dist/
+backend/dist/
+frontend/dist/
+electron/dist/
 build/
 out/
 .env
@@ -12,7 +14,8 @@ uploads/
 android/.gradle/
 android/.kotlin/
 android/build/
-android/dist/
+android/dist/*
+!android/dist/CallFlow-Companion.apk
 android/app/build/
 android/local.properties
 .DS_Store

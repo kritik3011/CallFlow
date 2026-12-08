@@ -26,13 +26,34 @@ interface PairingData {
   apkQrDataUrl?: string | null;
 }
 
+interface ApkInfoData {
+  apkAvailable: boolean;
+  fileSizeBytes: number;
+  apkDownloadUrl: string;
+  apkQrDataUrl: string | null;
+}
+
 export function PairPhoneModal() {
   const { pairModalOpen, closePairModal, devices, refreshDevices } = usePhone();
   const [activeTab, setActiveTab] = useState<'PAIR' | 'INSTALL'>('PAIR');
   const [pairing, setPairing] = useState<PairingData | null>(null);
+  const [apkInfo, setApkInfo] = useState<ApkInfoData | null>(null);
   const [loading, setLoading] = useState(false);
+  const [loadingApk, setLoadingApk] = useState(false);
   const [error, setError] = useState('');
   const [copied, setCopied] = useState(false);
+
+  const loadApkInfo = async () => {
+    setLoadingApk(true);
+    try {
+      const res = await api.get('/devices/apk-info');
+      setApkInfo(res.data.data as ApkInfoData);
+    } catch {
+      // Pairing response also carries apkInfo when available
+    } finally {
+      setLoadingApk(false);
+    }
+  };
 
   const generateCode = async () => {
     setError('');
@@ -51,6 +72,7 @@ export function PairPhoneModal() {
     if (pairModalOpen) {
       refreshDevices();
       generateCode();
+      loadApkInfo();
     }
   }, [pairModalOpen]);
 
@@ -72,7 +94,9 @@ export function PairPhoneModal() {
     setTimeout(() => setCopied(false), 1800);
   };
 
-  const apkDirectUrl = `${API_BASE_URL}/devices/companion-apk`;
+  const resolvedApkQr = apkInfo?.apkQrDataUrl || pairing?.apkQrDataUrl || null;
+  const resolvedApkDownloadUrl = apkInfo?.apkDownloadUrl || pairing?.apkDownloadUrl || `${API_BASE_URL}/devices/companion-apk`;
+  const isApkLoading = (loadingApk || loading) && !resolvedApkQr;
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-sm flex items-center justify-center p-4">
@@ -135,27 +159,40 @@ export function PairPhoneModal() {
           {activeTab === 'INSTALL' ? (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6 items-center">
               <div className="flex flex-col items-center justify-center p-5 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
-                {pairing?.apkQrDataUrl ? (
+                {resolvedApkQr ? (
                   <img
-                    src={pairing.apkQrDataUrl}
+                    src={resolvedApkQr}
                     alt="Download CallFlow Companion APK QR code"
                     className="w-52 h-52 rounded-xl bg-white p-2 shadow-sm"
                   />
                 ) : (
-                  <div className="w-52 h-52 flex items-center justify-center text-xs text-slate-500 text-center px-4">
-                    {loading ? 'Preparing APK QR code...' : 'APK file not found on server.'}
+                  <div className="w-52 h-52 flex flex-col items-center justify-center gap-2 text-xs text-slate-500 text-center px-4">
+                    <span>
+                      {isApkLoading
+                        ? 'Preparing APK QR code...'
+                        : 'APK download QR could not be loaded right now.'}
+                    </span>
                   </div>
                 )}
                 <div className="mt-3 text-[11px] font-semibold text-slate-600 dark:text-slate-300 text-center">
                   Scan with any phone's Camera app
                 </div>
+                <button
+                  type="button"
+                  onClick={loadApkInfo}
+                  disabled={loadingApk}
+                  className="mt-2 inline-flex items-center gap-1.5 text-xs font-semibold text-brand-600 dark:text-indigo-400 hover:underline"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${loadingApk ? 'animate-spin' : ''}`} />
+                  <span>Refresh Download QR</span>
+                </button>
               </div>
 
               <div className="space-y-4">
                 <div>
                   <h4 className="font-bold text-sm">Easy Install on Any Android Phone</h4>
                   <ol className="mt-2 space-y-2 text-xs text-slate-600 dark:text-slate-300 list-decimal list-inside">
-                    <li>Connect the phone to the same Wi-Fi network as this PC.</li>
+                    <li>Connect the phone to the internet (or same Wi-Fi network if running locally on PC).</li>
                     <li>
                       Open the phone's normal <strong>Camera</strong> app and scan this QR code (or open the download URL below in Chrome).
                     </li>
@@ -168,20 +205,20 @@ export function PairPhoneModal() {
                   </ol>
                 </div>
 
-                {pairing?.apkDownloadUrl && (
+                {resolvedApkDownloadUrl && (
                   <div>
                     <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-                      Direct Wi-Fi Download Link
+                      Direct APK Download Link
                     </div>
                     <div className="mt-1 px-3 py-2 rounded-lg bg-slate-100 dark:bg-slate-800 font-mono text-[11px] break-all select-all">
-                      {pairing.apkDownloadUrl}
+                      {resolvedApkDownloadUrl}
                     </div>
                   </div>
                 )}
 
                 <div className="flex flex-wrap gap-2 pt-1">
                   <a
-                    href={apkDirectUrl}
+                    href={resolvedApkDownloadUrl}
                     download="CallFlow-Companion.apk"
                     className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-brand-600 hover:bg-brand-700 text-white text-xs font-semibold shadow-sm"
                   >

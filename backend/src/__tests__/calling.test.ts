@@ -100,6 +100,15 @@ describe('Calling Dispatch, Android Pairing & Disposition Flow', () => {
     expect(apkInfoRes.body.data.apkAvailable).toBe(true);
     expect(apkInfoRes.body.data.apkQrDataUrl).toContain('data:image/png;base64,');
 
+    const proxyApkInfoRes = await request(baseUrl)
+      .get('/api/devices/apk-info')
+      .set('Authorization', `Bearer ${accessToken}`)
+      .set('X-Forwarded-Proto', 'https')
+      .set('X-Forwarded-Host', 'callflow-test.onrender.com');
+    expect(proxyApkInfoRes.status).toBe(200);
+    expect(proxyApkInfoRes.body.data.apkDownloadUrl).toBe('https://callflow-test.onrender.com/api/devices/companion-apk');
+    expect(proxyApkInfoRes.body.data.apkQrDataUrl).toContain('data:image/png;base64,');
+
     const apkDownloadRes = await request(baseUrl).get('/api/devices/companion-apk');
     expect(apkDownloadRes.status).toBe(200);
     expect(apkDownloadRes.headers['content-type']).toContain('application/vnd.android.package-archive');

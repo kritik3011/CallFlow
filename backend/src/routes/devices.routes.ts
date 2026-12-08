@@ -236,7 +236,7 @@ devicesRouter.get('/', async (req: Request, res: Response, next: NextFunction) =
   }
 });
 
-function resolvePublicBaseUrls(): { serverUrls: string[]; wsUrls: string[] } {
+function resolvePublicBaseUrls(req?: Request): { serverUrls: string[]; wsUrls: string[] } {
   const publicUrl = (env.PUBLIC_SERVER_URL || env.RENDER_EXTERNAL_URL || '').trim().replace(/\/+$/, '');
   if (publicUrl) {
     const wsUrl = `${publicUrl.replace(/^http/i, 'ws')}/ws/device`;
@@ -245,11 +245,46 @@ function resolvePublicBaseUrls(): { serverUrls: string[]; wsUrls: string[] } {
       wsUrls: [wsUrl],
     };
   }
+
+  const forwardedHost = (req?.get('x-forwarded-host') || req?.get('host') || '').split(',')[0].trim();
+  const isLoopbackHost = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(forwardedHost);
+  if (forwardedHost && !isLoopbackHost) {
+    const protoRaw = (req?.get('x-forwarded-proto') || req?.protocol || 'http').split(',')[0].trim().toLowerCase();
+    const httpProto = protoRaw === 'https' ? 'https' : 'http';
+    const wsProto = httpProto === 'https' ? 'wss' : 'ws';
+    const origin = `${httpProto}://${forwardedHost}`;
+    return {
+      serverUrls: [origin],
+      wsUrls: [`${wsProto}://${forwardedHost}/ws/device`],
+    };
+  }
+
   const lanIps = getLocalLanIpv4Addresses();
   const hostList = lanIps.length > 0 ? lanIps : ['127.0.0.1'];
   return {
     serverUrls: hostList.map((ip) => `http://${ip}:${env.PORT}`),
     wsUrls: hostList.map((ip) => `ws://${ip}:${env.PORT}/ws/device`),
+  };
+}
+
+async function buildApkDownloadMetadata(primaryServerUrl: string) {
+  const apkPath = resolveCompanionApkPath();
+  const externalApkUrl = env.COMPANION_APK_URL?.trim();
+  const apkAvailable = Boolean(apkPath || externalApkUrl);
+  const apkDownloadUrl = externalApkUrl || `${primaryServerUrl}/api/devices/companion-apk`;
+  const apkQrDataUrl = apkAvailable
+    ? await QRCode.toDataURL(apkDownloadUrl, {
+        width: 260,
+        margin: 2,
+        color: { dark: '#0f172a', light: '#ffffff' },
+      })
+    : null;
+
+  return {
+    apkAvailable,
+    fileSizeBytes: apkPath ? fs.statSync(apkPath).size : 0,
+    apkDownloadUrl,
+    apkQrDataUrl,
   };
 }
 
@@ -269,7 +304,7 @@ devicesRouter.post('/pairing-code', async (req: Request, res: Response, next: Ne
     pairingByCode.set(pairingCode, session);
     pairingByToken.set(pairingToken, session);
 
-    const { serverUrls, wsUrls } = resolvePublicBaseUrls();
+    const { serverUrls, wsUrls } = resolvePublicBaseUrls(req);
 
     const qrPayload = {
       app: 'CallFlowCRM',
@@ -291,17 +326,7 @@ devicesRouter.post('/pairing-code', async (req: Request, res: Response, next: Ne
       color: { dark: '#0f172a', light: '#ffffff' },
     });
 
-    const apkPath = resolveCompanionApkPath();
-    const externalApkUrl = env.COMPANION_APK_URL?.trim();
-    const apkAvailable = Boolean(apkPath || externalApkUrl);
-    const apkDownloadUrl = externalApkUrl || `${serverUrls[0]}/api/devices/companion-apk`;
-    const apkQrDataUrl = apkAvailable
-      ? await QRCode.toDataURL(apkDownloadUrl, {
-          width: 260,
-          margin: 2,
-          color: { dark: '#0f172a', light: '#ffffff' },
-        })
-      : null;
+    const apkMeta = await buildApkDownloadMetadata(serverUrls[0]);
 
     res.status(201).json({
       success: true,
@@ -314,9 +339,9 @@ devicesRouter.post('/pairing-code', async (req: Request, res: Response, next: Ne
         desktopName: os.hostname(),
         qrPayload,
         qrDataUrl,
-        apkAvailable,
-        apkDownloadUrl,
-        apkQrDataUrl,
+        apkAvailable: apkMeta.apkAvailable,
+        apkDownloadUrl: apkMeta.apkDownloadUrl,
+        apkQrDataUrl: apkMeta.apkQrDataUrl,
       },
     });
   } catch (err) {
@@ -324,29 +349,14 @@ devicesRouter.post('/pairing-code', async (req: Request, res: Response, next: Ne
   }
 });
 
-devicesRouter.get('/apk-info', async (_req: Request, res: Response, next: NextFunction) => {
+devicesRouter.get('/apk-info', async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const { serverUrls } = resolvePublicBaseUrls();
-    const apkPath = resolveCompanionApkPath();
-    const externalApkUrl = env.COMPANION_APK_URL?.trim();
-    const apkAvailable = Boolean(apkPath || externalApkUrl);
-    const apkDownloadUrl = externalApkUrl || `${serverUrls[0]}/api/devices/companion-apk`;
-    const apkQrDataUrl = apkAvailable
-      ? await QRCode.toDataURL(apkDownloadUrl, {
-          width: 260,
-          margin: 2,
-          color: { dark: '#0f172a', light: '#ffffff' },
-        })
-      : null;
+    const { serverUrls } = resolvePublicBaseUrls(req);
+    const apkMeta = await buildApkDownloadMetadata(serverUrls[0]);
 
     res.json({
       success: true,
-      data: {
-        apkAvailable,
-        fileSizeBytes: apkPath ? fs.statSync(apkPath).size : 0,
-        apkDownloadUrl,
-        apkQrDataUrl,
-      },
+      data: apkMeta,
     });
   } catch (err) {
     next(err);
