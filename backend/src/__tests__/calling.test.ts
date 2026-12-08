@@ -227,8 +227,33 @@ describe('Calling Dispatch, Android Pairing & Disposition Flow', () => {
     expect(leadDetailRes.body.data.callLogs).toHaveLength(1);
     expect(leadDetailRes.body.data.followUps).toHaveLength(1);
 
-    // Cleanup WebSockets & test DB records
+    // 7. First-click reliability: if device briefly drops into reconnect grace and reconnects, first dispatch waits & delivers cleanly
     deviceWs.close();
+    await new Promise((r) => setTimeout(r, 80));
+
+    let reconnectedWs: WebSocket | null = null;
+    const reconnectedDispatchPromise = new Promise<any>((resolve) => {
+      setTimeout(() => {
+        const ws = new WebSocket(`${wsBaseUrl}/ws/device`, {
+          headers: { Authorization: `Bearer ${deviceToken}` },
+        });
+        reconnectedWs = ws;
+        void waitForMessage(ws, (m) => m.type === 'CALL_DISPATCH').then(resolve);
+      }, 300);
+    });
+
+    const firstTryDispatchRes = await request(baseUrl)
+      .post('/api/calls/dispatch')
+      .set('Authorization', `Bearer ${accessToken}`)
+      .send({ leadId, mode: 'ANDROID' });
+    expect(firstTryDispatchRes.status).toBe(201);
+    const reconnectedDispatchFrame = await reconnectedDispatchPromise;
+    expect(reconnectedDispatchFrame.payload.callRequestId).toBe(firstTryDispatchRes.body.data.callLog.id);
+    if (reconnectedWs) {
+      (reconnectedWs as WebSocket).close();
+    }
+
+    // Cleanup WebSockets & test DB records
     clientWs.close();
 
     await request(baseUrl)

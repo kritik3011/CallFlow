@@ -313,13 +313,28 @@ class CallFlowService : Service() {
 
             if (phoneNumber.isBlank()) return
 
+            val uiPrefs = getSharedPreferences(UI_PREFS, MODE_PRIVATE)
+            val prevId = uiPrefs.getString("lastCallRequestId", null)
+            val prevAt = uiPrefs.getLong("lastDispatchAtMs", 0L)
+            if (callRequestId.isNotBlank() && callRequestId == prevId && System.currentTimeMillis() - prevAt < 30_000L) {
+                val alreadyAcked = uiPrefs.getString("lastAutoDialedRequestId", null) == callRequestId
+                sendWsEvent(
+                    "CALL_ACK",
+                    JSONObject().apply {
+                        put("callRequestId", callRequestId)
+                        put("status", if (alreadyAcked) "DIALER_OPENED" else "RECEIVED_BY_PHONE")
+                    }
+                )
+                return
+            }
+
             activeCallRequestId = callRequestId
             activeCallPhone = phoneNumber
             activeCallDispatchedAtMs = System.currentTimeMillis()
             sawOffhook = false
 
             // Persist latest dispatched lead for MainActivity UI display and auto-dialer
-            getSharedPreferences(UI_PREFS, MODE_PRIVATE).edit()
+            uiPrefs.edit()
                 .putString("lastLeadName", leadName)
                 .putString("lastPhone", displayPhone)
                 .putString("lastDialPhone", phoneNumber)

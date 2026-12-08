@@ -19,8 +19,8 @@ import { normalizeIndianPhone } from '../services/phone.service';
 import {
   broadcastToUserClients,
   dispatchCallToConnectedDevice,
-  getConnectedDeviceForUser,
   hashDeviceToken,
+  resolveConnectedDeviceForUser,
 } from '../services/wsHub';
 
 export const callsRouter = Router();
@@ -356,7 +356,7 @@ callsRouter.post('/dispatch', async (req: Request, res: Response, next: NextFunc
 
     const connectedDevice =
       body.mode === 'ANDROID'
-        ? getConnectedDeviceForUser(req.user!.id, body.deviceId)
+        ? await resolveConnectedDeviceForUser(req.user!.id, body.deviceId)
         : null;
 
     if (body.mode === 'ANDROID' && !connectedDevice) {

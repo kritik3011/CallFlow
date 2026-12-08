@@ -344,6 +344,7 @@ export function PhoneProvider({ children }: { children: React.ReactNode }) {
         window.dispatchEvent(new CustomEvent('callflow:call-updated'));
         return session;
       } catch (err) {
+        void refreshDevices();
         setCallError(getApiErrorMessage(err, 'Unable to send call to Android phone'));
         return null;
       }

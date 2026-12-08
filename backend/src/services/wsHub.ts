@@ -17,20 +17,120 @@ interface ConnectedDeviceSocket {
   lastSeenAt: Date;
 }
 
+interface DisconnectGraceEntry {
+  timer: NodeJS.Timeout;
+  userId: string;
+  deviceId: string;
+}
+
+interface PendingAckDispatch {
+  userId: string;
+  deviceId: string;
+  payload: Record<string, unknown>;
+  expiresAt: number;
+}
+
 const DISCONNECT_GRACE_MS = 10_000;
 const WS_KEEPALIVE_INTERVAL_MS = 20_000;
+const STALE_PROBE_AGE_MS = 2_500;
+const PING_PROBE_TIMEOUT_MS = 1_500;
+const RECONNECT_WAIT_MS = 4_000;
+const PENDING_ACK_TTL_MS = 15_000;
 
 const clientSocketsByUser = new Map<string, Set<WebSocket>>();
 const deviceSocketsById = new Map<string, ConnectedDeviceSocket>();
-const disconnectTimersByDeviceId = new Map<string, NodeJS.Timeout>();
+const disconnectTimersByDeviceId = new Map<string, DisconnectGraceEntry>();
+const deviceConnectWaitersByUser = new Map<string, Set<(conn: ConnectedDeviceSocket) => void>>();
+const pendingAckByRequestId = new Map<string, PendingAckDispatch>();
 const aliveSockets = new WeakSet<WebSocket>();
 
 function clearDisconnectGrace(deviceId: string) {
-  const timer = disconnectTimersByDeviceId.get(deviceId);
-  if (timer) {
-    clearTimeout(timer);
+  const entry = disconnectTimersByDeviceId.get(deviceId);
+  if (entry) {
+    clearTimeout(entry.timer);
     disconnectTimersByDeviceId.delete(deviceId);
   }
+}
+
+function hasReconnectingDeviceForUser(userId: string, preferredDeviceId?: string | null): boolean {
+  if (preferredDeviceId) {
+    return disconnectTimersByDeviceId.has(preferredDeviceId);
+  }
+  for (const entry of disconnectTimersByDeviceId.values()) {
+    if (entry.userId === userId) return true;
+  }
+  return false;
+}
+
+function waitForUserDeviceReconnect(
+  userId: string,
+  preferredDeviceId?: string | null,
+  timeoutMs = RECONNECT_WAIT_MS
+): Promise<ConnectedDeviceSocket | null> {
+  const immediate = getConnectedDeviceForUser(userId, preferredDeviceId);
+  if (immediate) return Promise.resolve(immediate);
+
+  return new Promise((resolve) => {
+    let settled = false;
+    let waiters = deviceConnectWaitersByUser.get(userId);
+    if (!waiters) {
+      waiters = new Set();
+      deviceConnectWaitersByUser.set(userId, waiters);
+    }
+
+    const cleanup = () => {
+      waiters?.delete(onConnected);
+      if (waiters && waiters.size === 0) {
+        deviceConnectWaitersByUser.delete(userId);
+      }
+      clearTimeout(timer);
+    };
+
+    const onConnected = (conn: ConnectedDeviceSocket) => {
+      if (settled) return;
+      if (preferredDeviceId && conn.deviceId !== preferredDeviceId) return;
+      settled = true;
+      cleanup();
+      resolve(conn);
+    };
+
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(getConnectedDeviceForUser(userId, preferredDeviceId));
+    }, timeoutMs);
+    timer.unref();
+
+    waiters.add(onConnected);
+  });
+}
+
+function pingSocket(ws: WebSocket, timeoutMs = PING_PROBE_TIMEOUT_MS): Promise<boolean> {
+  if (ws.readyState !== WebSocket.OPEN) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      ws.off('pong', onPong);
+      ws.off('close', onClose);
+      clearTimeout(timer);
+      resolve(ok);
+    };
+    const onPong = () => finish(true);
+    const onClose = () => finish(false);
+    const timer = setTimeout(() => finish(false), timeoutMs);
+    timer.unref();
+
+    ws.once('pong', onPong);
+    ws.once('close', onClose);
+    try {
+      ws.ping();
+    } catch {
+      finish(false);
+    }
+  });
 }
 
 export function hashDeviceToken(token: string): string {
@@ -87,6 +187,40 @@ export function disconnectDeviceSocket(deviceId: string, reason = 'Device unpair
   }
 }
 
+export async function resolveConnectedDeviceForUser(
+  userId: string,
+  preferredDeviceId?: string | null
+): Promise<ConnectedDeviceSocket | null> {
+  let conn = getConnectedDeviceForUser(userId, preferredDeviceId);
+
+  if (conn) {
+    const ageMs = Date.now() - conn.lastSeenAt.getTime();
+    if (ageMs <= STALE_PROBE_AGE_MS) {
+      return conn;
+    }
+    const ok = await pingSocket(conn.socket, PING_PROBE_TIMEOUT_MS);
+    if (ok && conn.socket.readyState === WebSocket.OPEN) {
+      conn.lastSeenAt = new Date();
+      aliveSockets.add(conn.socket);
+      return conn;
+    }
+    // Terminate half-dead socket so phone reconnects cleanly, then wait briefly
+    try {
+      conn.socket.terminate();
+    } catch {
+      // ignore
+    }
+    conn = await waitForUserDeviceReconnect(userId, preferredDeviceId, RECONNECT_WAIT_MS);
+    return conn;
+  }
+
+  if (hasReconnectingDeviceForUser(userId, preferredDeviceId)) {
+    return waitForUserDeviceReconnect(userId, preferredDeviceId, RECONNECT_WAIT_MS);
+  }
+
+  return null;
+}
+
 export function dispatchCallToConnectedDevice(params: {
   userId: string;
   preferredDeviceId?: string | null;
@@ -103,18 +237,27 @@ export function dispatchCallToConnectedDevice(params: {
     return { dispatched: false };
   }
 
+  const eventPayload = {
+    callRequestId: params.callRequestId,
+    leadId: params.leadId ?? null,
+    leadName: params.leadName,
+    phoneNumber: params.phoneNumber,
+    displayPhone: params.displayPhone,
+    courseInterest: params.courseInterest ?? null,
+    leadStatus: params.leadStatus ?? null,
+    timestamp: new Date().toISOString(),
+  };
+
+  pendingAckByRequestId.set(params.callRequestId, {
+    userId: params.userId,
+    deviceId: conn.deviceId,
+    payload: eventPayload,
+    expiresAt: Date.now() + PENDING_ACK_TTL_MS,
+  });
+
   sendJson(conn.socket, {
     type: 'CALL_DISPATCH',
-    payload: {
-      callRequestId: params.callRequestId,
-      leadId: params.leadId ?? null,
-      leadName: params.leadName,
-      phoneNumber: params.phoneNumber,
-      displayPhone: params.displayPhone,
-      courseInterest: params.courseInterest ?? null,
-      leadStatus: params.leadStatus ?? null,
-      timestamp: new Date().toISOString(),
-    },
+    payload: eventPayload,
   });
 
   return {
@@ -202,6 +345,7 @@ async function handleDeviceMessage(conn: ConnectedDeviceSocket, raw: string) {
     const callRequestId = typeof payload.callRequestId === 'string' ? payload.callRequestId : '';
     const ackStatus = typeof payload.status === 'string' ? payload.status : 'DIALER_OPENED';
     if (!callRequestId) return;
+    pendingAckByRequestId.delete(callRequestId);
 
     const mapped = mapIncomingCallState(ackStatus) ?? CallState.DIALER_OPENED;
     await prisma.callLog.updateMany({
@@ -452,6 +596,26 @@ export function attachWebSocketHub(server: HttpServer) {
       payload: { deviceId: deviceInfo.id, deviceName: deviceInfo.deviceName, timestamp: now.toISOString() },
     });
 
+    // Notify any dispatch call waiting for this device to finish reconnecting
+    const waiters = deviceConnectWaitersByUser.get(deviceInfo.userId);
+    if (waiters && waiters.size > 0) {
+      for (const cb of Array.from(waiters)) {
+        cb(conn);
+      }
+    }
+
+    // Replay any recent unacknowledged CALL_DISPATCH queued right before a reconnect
+    const nowMs = Date.now();
+    for (const [reqId, pending] of pendingAckByRequestId.entries()) {
+      if (pending.expiresAt < nowMs) {
+        pendingAckByRequestId.delete(reqId);
+        continue;
+      }
+      if (pending.deviceId === deviceInfo.id || pending.userId === deviceInfo.userId) {
+        sendJson(ws, { type: 'CALL_DISPATCH', payload: pending.payload });
+      }
+    }
+
     if (!wasInGraceWindow) {
       broadcastToUserClients(deviceInfo.userId, {
         type: 'DEVICE_STATUS',
@@ -501,7 +665,11 @@ export function attachWebSocketHub(server: HttpServer) {
           });
         }, DISCONNECT_GRACE_MS);
         timer.unref();
-        disconnectTimersByDeviceId.set(deviceInfo.id, timer);
+        disconnectTimersByDeviceId.set(deviceInfo.id, {
+          timer,
+          userId: deviceInfo.userId,
+          deviceId: deviceInfo.id,
+        });
       }
     });
   };
