@@ -9,6 +9,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.view.View
 import android.widget.Button
 import android.widget.LinearLayout
@@ -26,6 +27,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var cardLastCall: LinearLayout
     private lateinit var tvLastLead: TextView
     private lateinit var btnRedial: Button
+    private lateinit var btnOverlayPermission: Button
     private lateinit var tvPermSummary: TextView
 
     private val requestPermissions = registerForActivityResult(
@@ -48,6 +50,11 @@ class MainActivity : AppCompatActivity() {
                 }
                 CallFlowService.BROADCAST_DISPATCH -> {
                     refreshLastDispatchCard()
+                    val callRequestId = intent.getStringExtra("callRequestId")
+                    val rawPhone = intent.getStringExtra("rawPhone")
+                    if (!rawPhone.isNullOrBlank() && CallFlowService.isMainForeground) {
+                        autoOpenDialerIfFresh(rawPhone, callRequestId)
+                    }
                 }
             }
         }
@@ -63,7 +70,12 @@ class MainActivity : AppCompatActivity() {
         cardLastCall = findViewById(R.id.cardLastCall)
         tvLastLead = findViewById(R.id.tvLastLead)
         btnRedial = findViewById(R.id.btnOpenDialerAgain)
+        btnOverlayPermission = findViewById(R.id.btnOverlayPermission)
         tvPermSummary = findViewById(R.id.tvPermSummary)
+
+        btnOverlayPermission.setOnClickListener {
+            openOverlaySettings()
+        }
 
         findViewById<Button>(R.id.btnPairDesktop).setOnClickListener {
             startActivity(Intent(this, PairingActivity::class.java))
@@ -118,6 +130,26 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        CallFlowService.isMainForeground = true
+        updatePermissionSummary()
+        refreshLastDispatchCard()
+
+        val uiPrefs = getSharedPreferences(CallFlowService.UI_PREFS, MODE_PRIVATE)
+        val rawPhone = uiPrefs.getString("lastDialPhone", null)
+        val requestId = uiPrefs.getString("lastCallRequestId", null)
+        val dispatchedAt = uiPrefs.getLong("lastDispatchAtMs", 0L)
+        if (!rawPhone.isNullOrBlank() && System.currentTimeMillis() - dispatchedAt < 20_000L) {
+            autoOpenDialerIfFresh(rawPhone, requestId)
+        }
+    }
+
+    override fun onPause() {
+        CallFlowService.isMainForeground = false
+        super.onPause()
+    }
+
     override fun onStop() {
         runCatching { unregisterReceiver(serviceReceiver) }
         super.onStop()
@@ -139,26 +171,51 @@ class MainActivity : AppCompatActivity() {
         val uiPrefs = getSharedPreferences(CallFlowService.UI_PREFS, MODE_PRIVATE)
         val leadName = uiPrefs.getString("lastLeadName", null)
         val phone = uiPrefs.getString("lastPhone", null)
-        if (leadName.isNullOrBlank() || phone.isNullOrBlank()) {
+        val dialPhone = uiPrefs.getString("lastDialPhone", null) ?: phone
+        if (leadName.isNullOrBlank() || phone.isNullOrBlank() || dialPhone.isNullOrBlank()) {
             cardLastCall.visibility = View.GONE
             return
         }
         cardLastCall.visibility = View.VISIBLE
         tvLastLead.text = "$leadName\n$phone"
         btnRedial.setOnClickListener {
-            val dialIntent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:${Uri.encode(phone)}"))
-            startActivity(dialIntent)
+            runCatching {
+                startActivity(CallFlowService.buildDialIntent(dialPhone, newTask = false))
+            }
         }
     }
 
+    private fun autoOpenDialerIfFresh(phoneNumber: String, callRequestId: String?) {
+        val uiPrefs = getSharedPreferences(CallFlowService.UI_PREFS, MODE_PRIVATE)
+        val alreadyDialed = uiPrefs.getString("lastAutoDialedRequestId", null)
+        if (!callRequestId.isNullOrBlank() && callRequestId == alreadyDialed) return
+
+        CallFlowService.markAutoDialed(this, callRequestId)
+        runCatching {
+            startActivity(CallFlowService.buildDialIntent(phoneNumber, newTask = false))
+        }
+    }
+
+    private fun openOverlaySettings() {
+        val overlayIntent = Intent(
+            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+            Uri.parse("package:$packageName")
+        )
+        runCatching { startActivity(overlayIntent) }
+    }
+
     private fun updatePermissionSummary() {
+        val overlayOk = Settings.canDrawOverlays(this)
         val notifOk = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
         val stateOk = CallLogSyncHelper.hasPhoneStatePermission(this)
         val logOk = CallLogSyncHelper.hasCallLogPermission(this)
         val camOk = ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
 
+        btnOverlayPermission.visibility = if (overlayOk) View.GONE else View.VISIBLE
+
         tvPermSummary.text = buildString {
+            append("• Background Auto-Dialer (Display over apps): ${if (overlayOk) "Enabled" else "Needed when app is minimized"}\n")
             append("• Notifications: ${if (notifOk) "Granted" else "Needed for background call alerts"}\n")
             append("• Phone State: ${if (stateOk) "Granted" else "Optional (detects ringing/ended)"}\n")
             append("• Call Log Sync: ${if (logOk) "Granted" else "Optional (syncs actual call duration)"}\n")

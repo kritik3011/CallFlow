@@ -15,6 +15,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.provider.Settings
 import android.telephony.PhoneStateListener
 import android.telephony.TelephonyCallback
 import android.telephony.TelephonyManager
@@ -206,21 +207,21 @@ class CallFlowService : Service() {
             activeCallDispatchedAtMs = System.currentTimeMillis()
             sawOffhook = false
 
-            // Persist latest dispatched lead for MainActivity UI display
+            // Persist latest dispatched lead for MainActivity UI display and auto-dialer
             getSharedPreferences(UI_PREFS, MODE_PRIVATE).edit()
                 .putString("lastLeadName", leadName)
                 .putString("lastPhone", displayPhone)
+                .putString("lastDialPhone", phoneNumber)
                 .putString("lastCallRequestId", callRequestId)
+                .putLong("lastDispatchAtMs", System.currentTimeMillis())
                 .apply()
 
-            broadcastCallDispatched(leadName, displayPhone, phoneNumber)
+            broadcastCallDispatched(callRequestId, leadName, displayPhone, phoneNumber)
 
             // Launch native Android dialer pre-filled with the number (ACTION_DIAL: no automatic calling)
-            val dialIntent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:${Uri.encode(phoneNumber)}")).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
+            val dialIntent = buildDialIntent(phoneNumber, newTask = true)
 
-            // Also show high-priority tap-to-dial notification (handles Android 12+ background activity restrictions)
+            // Also show high-priority tap-to-dial notification (handles locked screen / background restrictions)
             val dialPendingIntent = PendingIntent.getActivity(
                 this,
                 callRequestId.hashCode(),
@@ -229,16 +230,23 @@ class CallFlowService : Service() {
             )
             postDialDispatchNotification(leadName, displayPhone, course, dialPendingIntent)
 
-            val openedDirectly = runCatching {
-                startActivity(dialIntent)
-                true
-            }.getOrDefault(false)
+            val canBgLaunch = Settings.canDrawOverlays(this) || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q
+            if (!isMainForeground) {
+                mainHandler.post {
+                    runCatching {
+                        if (canBgLaunch) {
+                            markAutoDialed(this, callRequestId)
+                        }
+                        startActivity(dialIntent)
+                    }
+                }
+            }
 
             sendWsEvent(
                 "CALL_ACK",
                 JSONObject().apply {
                     put("callRequestId", callRequestId)
-                    put("status", if (openedDirectly) "DIALER_OPENED" else "RECEIVED_BY_PHONE")
+                    put("status", if (isMainForeground || canBgLaunch) "DIALER_OPENED" else "RECEIVED_BY_PHONE")
                 }
             )
         }
@@ -397,10 +405,16 @@ class CallFlowService : Service() {
         )
     }
 
-    private fun broadcastCallDispatched(leadName: String, displayPhone: String, rawPhone: String) {
+    private fun broadcastCallDispatched(
+        callRequestId: String,
+        leadName: String,
+        displayPhone: String,
+        rawPhone: String
+    ) {
         sendBroadcast(
             Intent(BROADCAST_DISPATCH).apply {
                 setPackage(packageName)
+                putExtra("callRequestId", callRequestId)
                 putExtra("leadName", leadName)
                 putExtra("displayPhone", displayPhone)
                 putExtra("rawPhone", rawPhone)
@@ -459,10 +473,11 @@ class CallFlowService : Service() {
             .setSmallIcon(android.R.drawable.sym_call_outgoing)
             .setContentTitle("Call Lead: $leadName")
             .setContentText(subtitle)
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setPriority(NotificationCompat.PRIORITY_MAX)
             .setCategory(NotificationCompat.CATEGORY_CALL)
             .setAutoCancel(true)
             .setContentIntent(dialPendingIntent)
+            .setFullScreenIntent(dialPendingIntent, true)
             .addAction(android.R.drawable.sym_action_call, "Open Dialer", dialPendingIntent)
             .build()
         nm.notify(DISPATCH_NOTIF_ID, notif)
@@ -475,6 +490,26 @@ class CallFlowService : Service() {
         const val BROADCAST_STATUS = "com.callflow.companion.STATUS_CHANGED"
         const val BROADCAST_DISPATCH = "com.callflow.companion.CALL_DISPATCHED"
         const val UI_PREFS = "callflow_ui_prefs"
+
+        @Volatile
+        var isMainForeground: Boolean = false
+
+        fun buildDialIntent(phoneNumber: String, newTask: Boolean = true): Intent {
+            val cleaned = phoneNumber.trim().replace(Regex("[^0-9+*#]"), "")
+            val targetPhone = if (cleaned.isNotBlank()) cleaned else phoneNumber.trim()
+            return Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", targetPhone, null)).apply {
+                if (newTask) {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                }
+            }
+        }
+
+        fun markAutoDialed(context: Context, callRequestId: String?) {
+            if (callRequestId.isNullOrBlank()) return
+            context.getSharedPreferences(UI_PREFS, MODE_PRIVATE).edit()
+                .putString("lastAutoDialedRequestId", callRequestId)
+                .apply()
+        }
 
         private const val STATUS_CHANNEL_ID = "callflow_status"
         private const val DISPATCH_CHANNEL_ID = "callflow_dispatch"
