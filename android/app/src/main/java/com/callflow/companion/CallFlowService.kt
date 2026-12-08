@@ -8,13 +8,16 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.net.ConnectivityManager
+import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.Uri
+import android.net.wifi.WifiManager
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 import android.provider.Settings
 import android.telephony.PhoneStateListener
 import android.telephony.TelephonyCallback
@@ -33,14 +36,23 @@ class CallFlowService : Service() {
     private lateinit var prefs: SecurePrefs
     private val mainHandler = Handler(Looper.getMainLooper())
     private val httpClient = OkHttpClient.Builder()
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .writeTimeout(10, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
-        .pingInterval(20, TimeUnit.SECONDS)
+        .pingInterval(15, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
         .build()
 
     private var webSocket: WebSocket? = null
     private var isConnecting = false
     private var isConnected = false
     private var shouldRun = true
+    private var reconnectAttempt = 0
+    private var connectStartedAtMs = 0L
+
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var wifiLock: WifiManager.WifiLock? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     private var activeCallRequestId: String? = null
     private var activeCallPhone: String? = null
@@ -53,7 +65,15 @@ class CallFlowService : Service() {
 
     private val heartbeatRunnable = object : Runnable {
         override fun run() {
-            sendHeartbeat()
+            if (!shouldRun) return
+            if (isConnected) {
+                sendHeartbeat()
+            } else if (isConnecting && System.currentTimeMillis() - connectStartedAtMs > 25_000L) {
+                isConnecting = false
+                connectWebSocket(force = true)
+            } else if (!isConnecting) {
+                connectWebSocket(force = false)
+            }
             mainHandler.postDelayed(this, 15_000L)
         }
     }
@@ -69,6 +89,8 @@ class CallFlowService : Service() {
         prefs = SecurePrefs(this)
         createNotificationChannels()
         startForeground(SERVICE_NOTIF_ID, buildStatusNotification("Connecting to CallFlow desktop..."))
+        acquireLocks()
+        registerNetworkMonitor()
         registerPhoneStateMonitor()
     }
 
@@ -83,14 +105,18 @@ class CallFlowService : Service() {
                 mainHandler.removeCallbacks(reconnectRunnable)
                 webSocket?.close(1000, "Disconnected by user")
                 webSocket = null
+                releaseLocks()
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
                 return START_NOT_STICKY
             }
             ACTION_RECONNECT -> {
+                reconnectAttempt = 0
+                acquireLocks()
                 connectWebSocket(force = true)
             }
             ACTION_START, null -> {
+                acquireLocks()
                 if (isConnected) {
                     broadcastStatus("CONNECTED", "Connected to desktop")
                 } else if (isConnecting) {
@@ -108,13 +134,83 @@ class CallFlowService : Service() {
         isConnected = false
         isConnecting = false
         mainHandler.removeCallbacksAndMessages(null)
+        unregisterNetworkMonitor()
         unregisterPhoneStateMonitor()
+        releaseLocks()
         webSocket?.close(1000, "Service stopped")
         webSocket = null
         super.onDestroy()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
+
+    private fun acquireLocks() {
+        runCatching {
+            if (wakeLock?.isHeld != true) {
+                val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+                wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "CallFlow::SocketWakeLock").apply {
+                    setReferenceCounted(false)
+                    acquire()
+                }
+            }
+            if (wifiLock?.isHeld != true) {
+                val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+                @Suppress("DEPRECATION")
+                wifiLock = wm.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "CallFlow::SocketWifiLock").apply {
+                    setReferenceCounted(false)
+                    acquire()
+                }
+            }
+        }
+    }
+
+    private fun releaseLocks() {
+        runCatching {
+            if (wakeLock?.isHeld == true) wakeLock?.release()
+        }
+        runCatching {
+            if (wifiLock?.isHeld == true) wifiLock?.release()
+        }
+    }
+
+    private fun registerNetworkMonitor() {
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                if (!shouldRun) return
+                mainHandler.post {
+                    if (shouldRun && !isConnected && !isConnecting) {
+                        reconnectAttempt = 0
+                        connectWebSocket(force = false)
+                    }
+                }
+            }
+
+            override fun onLost(network: Network) {
+                if (!shouldRun) return
+                mainHandler.postDelayed({
+                    if (shouldRun && !isConnected && !isConnecting) {
+                        connectWebSocket(force = false)
+                    }
+                }, 1_500L)
+            }
+        }
+        networkCallback = cb
+        runCatching { cm.registerDefaultNetworkCallback(cb) }
+    }
+
+    private fun unregisterNetworkMonitor() {
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        networkCallback?.let { runCatching { cm.unregisterNetworkCallback(it) } }
+        networkCallback = null
+    }
+
+    private fun nextReconnectDelayMs(): Long {
+        val delays = longArrayOf(1_500L, 3_000L, 5_000L, 8_000L)
+        val idx = reconnectAttempt.coerceAtMost(delays.lastIndex)
+        reconnectAttempt = (reconnectAttempt + 1).coerceAtMost(delays.lastIndex)
+        return delays[idx]
+    }
 
     private fun connectWebSocket(force: Boolean = false) {
         val serverUrl = prefs.serverUrl?.trimEnd('/') ?: return
@@ -128,6 +224,7 @@ class CallFlowService : Service() {
         webSocket = null
         isConnected = false
         isConnecting = true
+        connectStartedAtMs = System.currentTimeMillis()
         previousSocket?.close(1000, "Reconnecting")
 
         broadcastStatus("CONNECTING", "Connecting to desktop...")
@@ -146,6 +243,7 @@ class CallFlowService : Service() {
                 if (ws !== webSocket) return
                 isConnecting = false
                 isConnected = true
+                reconnectAttempt = 0
                 mainHandler.removeCallbacks(reconnectRunnable)
                 updateServiceNotification("Connected to CallFlow desktop")
                 broadcastStatus("CONNECTED", "Connected to desktop")
@@ -163,12 +261,23 @@ class CallFlowService : Service() {
                 webSocket = null
                 isConnecting = false
                 isConnected = false
-                mainHandler.removeCallbacks(heartbeatRunnable)
                 mainHandler.removeCallbacks(reconnectRunnable)
-                updateServiceNotification("Disconnected ($reason)")
-                broadcastStatus("DISCONNECTED", "Disconnected from desktop")
-                if (shouldRun && code != 4001) {
-                    mainHandler.postDelayed(reconnectRunnable, 5_000L)
+                if (code == 4001) {
+                    shouldRun = false
+                    mainHandler.removeCallbacks(heartbeatRunnable)
+                    updateServiceNotification("Device unpaired")
+                    broadcastStatus("DISCONNECTED", "Device unpaired from desktop")
+                } else if (shouldRun) {
+                    updateServiceNotification("Reconnecting ($reason)...")
+                    broadcastStatus("DISCONNECTED", "Reconnecting to desktop...")
+                    val delay = nextReconnectDelayMs()
+                    mainHandler.postDelayed(reconnectRunnable, delay)
+                    mainHandler.removeCallbacks(heartbeatRunnable)
+                    mainHandler.postDelayed(heartbeatRunnable, 15_000L)
+                } else {
+                    mainHandler.removeCallbacks(heartbeatRunnable)
+                    updateServiceNotification("Disconnected ($reason)")
+                    broadcastStatus("DISCONNECTED", "Disconnected from desktop")
                 }
             }
 
@@ -177,12 +286,14 @@ class CallFlowService : Service() {
                 webSocket = null
                 isConnecting = false
                 isConnected = false
-                mainHandler.removeCallbacks(heartbeatRunnable)
                 mainHandler.removeCallbacks(reconnectRunnable)
                 updateServiceNotification("Reconnecting to desktop...")
-                broadcastStatus("DISCONNECTED", t.message ?: "Connection lost")
+                broadcastStatus("DISCONNECTED", t.message ?: "Connection lost, reconnecting...")
                 if (shouldRun) {
-                    mainHandler.postDelayed(reconnectRunnable, 5_000L)
+                    val delay = nextReconnectDelayMs()
+                    mainHandler.postDelayed(reconnectRunnable, delay)
+                    mainHandler.removeCallbacks(heartbeatRunnable)
+                    mainHandler.postDelayed(heartbeatRunnable, 15_000L)
                 }
             }
         })

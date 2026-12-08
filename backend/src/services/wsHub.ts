@@ -17,9 +17,13 @@ interface ConnectedDeviceSocket {
   lastSeenAt: Date;
 }
 
+const DISCONNECT_GRACE_MS = 10_000;
+const WS_KEEPALIVE_INTERVAL_MS = 20_000;
+
 const clientSocketsByUser = new Map<string, Set<WebSocket>>();
 const deviceSocketsById = new Map<string, ConnectedDeviceSocket>();
 const disconnectTimersByDeviceId = new Map<string, NodeJS.Timeout>();
+const aliveSockets = new WeakSet<WebSocket>();
 
 function clearDisconnectGrace(deviceId: string) {
   const timer = disconnectTimersByDeviceId.get(deviceId);
@@ -350,6 +354,11 @@ export function attachWebSocketHub(server: HttpServer) {
   const deviceWss = new WebSocketServer({ noServer: true });
 
   const onClientConnected = (ws: WebSocket, userId: string) => {
+    aliveSockets.add(ws);
+    ws.on('pong', () => {
+      aliveSockets.add(ws);
+    });
+
     let set = clientSocketsByUser.get(userId);
     if (!set) {
       set = new Set<WebSocket>();
@@ -375,6 +384,7 @@ export function attachWebSocketHub(server: HttpServer) {
     });
 
     ws.on('message', (data: RawData) => {
+      aliveSockets.add(ws);
       try {
         const msg = JSON.parse(data.toString());
         if (msg?.type === 'PING') {
@@ -398,6 +408,15 @@ export function attachWebSocketHub(server: HttpServer) {
     ws: WebSocket,
     deviceInfo: { id: string; userId: string; deviceName: string }
   ) => {
+    aliveSockets.add(ws);
+    ws.on('pong', () => {
+      aliveSockets.add(ws);
+      const current = deviceSocketsById.get(deviceInfo.id);
+      if (current && current.socket === ws) {
+        current.lastSeenAt = new Date();
+      }
+    });
+
     const now = new Date();
     const wasInGraceWindow = disconnectTimersByDeviceId.has(deviceInfo.id);
     clearDisconnectGrace(deviceInfo.id);
@@ -446,6 +465,8 @@ export function attachWebSocketHub(server: HttpServer) {
     }
 
     ws.on('message', (buf: RawData) => {
+      aliveSockets.add(ws);
+      conn.lastSeenAt = new Date();
       handleDeviceMessage(conn, buf.toString()).catch((err) => {
         console.error('[wsHub] Device message error:', err);
       });
@@ -457,7 +478,7 @@ export function attachWebSocketHub(server: HttpServer) {
         deviceSocketsById.delete(deviceInfo.id);
         clearDisconnectGrace(deviceInfo.id);
 
-        // Wait 3s before marking/broadcasting DISCONNECTED so rapid mobile reconnects never flicker UI
+        // Wait before marking/broadcasting DISCONNECTED so rapid mobile reconnects never flicker UI
         const timer = setTimeout(async () => {
           disconnectTimersByDeviceId.delete(deviceInfo.id);
           if (deviceSocketsById.has(deviceInfo.id)) return;
@@ -478,12 +499,37 @@ export function attachWebSocketHub(server: HttpServer) {
               lastSeenAt: closedAt.toISOString(),
             },
           });
-        }, 3000);
+        }, DISCONNECT_GRACE_MS);
         timer.unref();
         disconnectTimersByDeviceId.set(deviceInfo.id, timer);
       }
     });
   };
+
+  const keepaliveInterval = setInterval(() => {
+    const sweepSet = (sockets: Set<WebSocket>) => {
+      for (const ws of sockets) {
+        if (ws.readyState !== WebSocket.OPEN) continue;
+        if (!aliveSockets.has(ws)) {
+          ws.terminate();
+          continue;
+        }
+        aliveSockets.delete(ws);
+        try {
+          ws.ping();
+        } catch {
+          ws.terminate();
+        }
+      }
+    };
+    sweepSet(clientWss.clients);
+    sweepSet(deviceWss.clients);
+  }, WS_KEEPALIVE_INTERVAL_MS);
+  keepaliveInterval.unref();
+
+  server.on('close', () => {
+    clearInterval(keepaliveInterval);
+  });
 
   server.on('upgrade', async (req, socket, head) => {
     try {

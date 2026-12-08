@@ -9,6 +9,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import android.provider.Settings
 import android.view.View
 import android.widget.Button
@@ -28,6 +29,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvLastLead: TextView
     private lateinit var btnRedial: Button
     private lateinit var btnOverlayPermission: Button
+    private lateinit var btnBatteryOptimization: Button
     private lateinit var tvPermSummary: TextView
 
     private val requestPermissions = registerForActivityResult(
@@ -71,10 +73,15 @@ class MainActivity : AppCompatActivity() {
         tvLastLead = findViewById(R.id.tvLastLead)
         btnRedial = findViewById(R.id.btnOpenDialerAgain)
         btnOverlayPermission = findViewById(R.id.btnOverlayPermission)
+        btnBatteryOptimization = findViewById(R.id.btnBatteryOptimization)
         tvPermSummary = findViewById(R.id.tvPermSummary)
 
         btnOverlayPermission.setOnClickListener {
             openOverlaySettings()
+        }
+
+        btnBatteryOptimization.setOnClickListener {
+            requestIgnoreBatteryOptimizations()
         }
 
         findViewById<Button>(R.id.btnPairDesktop).setOnClickListener {
@@ -204,8 +211,18 @@ class MainActivity : AppCompatActivity() {
         runCatching { startActivity(overlayIntent) }
     }
 
+    private fun requestIgnoreBatteryOptimizations() {
+        val intent = Intent(
+            Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+            Uri.parse("package:$packageName")
+        )
+        runCatching { startActivity(intent) }
+    }
+
     private fun updatePermissionSummary() {
         val overlayOk = Settings.canDrawOverlays(this)
+        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+        val batteryOk = pm?.isIgnoringBatteryOptimizations(packageName) == true
         val notifOk = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
         val stateOk = CallLogSyncHelper.hasPhoneStatePermission(this)
@@ -213,8 +230,10 @@ class MainActivity : AppCompatActivity() {
         val camOk = ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
 
         btnOverlayPermission.visibility = if (overlayOk) View.GONE else View.VISIBLE
+        btnBatteryOptimization.visibility = if (batteryOk) View.GONE else View.VISIBLE
 
         tvPermSummary.text = buildString {
+            append("• Keep Connection Alive (Unrestricted Battery): ${if (batteryOk) "Enabled" else "Recommended to prevent drops"}\n")
             append("• Background Auto-Dialer (Display over apps): ${if (overlayOk) "Enabled" else "Needed when app is minimized"}\n")
             append("• Notifications: ${if (notifOk) "Granted" else "Needed for background call alerts"}\n")
             append("• Phone State: ${if (stateOk) "Granted" else "Optional (detects ringing/ended)"}\n")

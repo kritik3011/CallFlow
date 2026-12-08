@@ -85,6 +85,8 @@ export function PhoneProvider({ children }: { children: React.ReactNode }) {
 
   const wsRef = useRef<WebSocket | null>(null);
   const reconnectTimerRef = useRef<number | null>(null);
+  const pingTimerRef = useRef<number | null>(null);
+  const reconnectAttemptRef = useRef<number>(0);
   const disconnectTimersRef = useRef<Map<string, number>>(new Map());
 
   const refreshDevices = useCallback(async () => {
@@ -114,8 +116,42 @@ export function PhoneProvider({ children }: { children: React.ReactNode }) {
     refreshDevices();
 
     let unmounted = false;
+
+    const clearPingTimer = () => {
+      if (pingTimerRef.current) {
+        window.clearInterval(pingTimerRef.current);
+        pingTimerRef.current = null;
+      }
+    };
+
+    const scheduleReconnect = (delayMs?: number) => {
+      if (unmounted) return;
+      if (reconnectTimerRef.current) {
+        window.clearTimeout(reconnectTimerRef.current);
+      }
+      const attempt = reconnectAttemptRef.current;
+      const waitMs = delayMs ?? Math.min(10000, 1500 * Math.pow(2, attempt));
+      reconnectAttemptRef.current = Math.min(attempt + 1, 3);
+
+      reconnectTimerRef.current = window.setTimeout(async () => {
+        reconnectTimerRef.current = null;
+        if (unmounted) return;
+        // Refresh expired access tokens cleanly via Axios interceptor before reconnecting WS
+        try {
+          await api.get('/auth/me');
+        } catch {
+          // ignore if offline
+        }
+        if (!unmounted) connect();
+      }, waitMs);
+    };
+
     const connect = () => {
       if (unmounted) return;
+      const existing = wsRef.current;
+      if (existing && (existing.readyState === WebSocket.OPEN || existing.readyState === WebSocket.CONNECTING)) {
+        return;
+      }
       const { accessToken } = getStoredTokens();
       if (!accessToken) return;
 
@@ -124,7 +160,15 @@ export function PhoneProvider({ children }: { children: React.ReactNode }) {
 
       ws.onopen = () => {
         if (!unmounted && wsRef.current === ws) {
+          reconnectAttemptRef.current = 0;
           setWsConnected(true);
+          clearPingTimer();
+          // Keep cloud proxy (Render/Cloudflare) WebSocket alive every 20s
+          pingTimerRef.current = window.setInterval(() => {
+            if (wsRef.current === ws && ws.readyState === WebSocket.OPEN) {
+              ws.send(JSON.stringify({ type: 'PING' }));
+            }
+          }, 20000);
         }
       };
 
@@ -229,24 +273,36 @@ export function PhoneProvider({ children }: { children: React.ReactNode }) {
 
       ws.onclose = () => {
         if (unmounted || wsRef.current !== ws) return;
+        wsRef.current = null;
+        clearPingTimer();
         setWsConnected(false);
-        reconnectTimerRef.current = window.setTimeout(async () => {
-          if (unmounted) return;
-          // Refresh expired access tokens cleanly via Axios interceptor before reconnecting WS
-          try {
-            await api.get('/auth/me');
-          } catch {
-            // ignore if offline
-          }
-          if (!unmounted) connect();
-        }, 4000);
+        scheduleReconnect();
       };
     };
 
     connect();
 
+    const onNetworkOrFocus = () => {
+      if (unmounted) return;
+      if (document.visibilityState === 'hidden') return;
+      const current = wsRef.current;
+      if (!current || current.readyState === WebSocket.CLOSED || current.readyState === WebSocket.CLOSING) {
+        reconnectAttemptRef.current = 0;
+        scheduleReconnect(200);
+      } else if (current.readyState === WebSocket.OPEN) {
+        current.send(JSON.stringify({ type: 'PING' }));
+        void refreshDevices();
+      }
+    };
+
+    window.addEventListener('online', onNetworkOrFocus);
+    document.addEventListener('visibilitychange', onNetworkOrFocus);
+
     return () => {
       unmounted = true;
+      window.removeEventListener('online', onNetworkOrFocus);
+      document.removeEventListener('visibilitychange', onNetworkOrFocus);
+      clearPingTimer();
       if (reconnectTimerRef.current) window.clearTimeout(reconnectTimerRef.current);
       for (const t of disconnectTimersRef.current.values()) {
         window.clearTimeout(t);
