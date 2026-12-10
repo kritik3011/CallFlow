@@ -30,10 +30,11 @@ interface PendingAckDispatch {
   expiresAt: number;
 }
 
-const DISCONNECT_GRACE_MS = 10_000;
+const DISCONNECT_GRACE_MS = 12_000;
 const WS_KEEPALIVE_INTERVAL_MS = 20_000;
-const STALE_PROBE_AGE_MS = 2_500;
-const PING_PROBE_TIMEOUT_MS = 1_500;
+const MAX_MISSED_PINGS = 3;
+const STALE_PROBE_AGE_MS = 25_000;
+const PING_PROBE_TIMEOUT_MS = 2_500;
 const RECONNECT_WAIT_MS = 4_000;
 const PENDING_ACK_TTL_MS = 15_000;
 
@@ -42,7 +43,7 @@ const deviceSocketsById = new Map<string, ConnectedDeviceSocket>();
 const disconnectTimersByDeviceId = new Map<string, DisconnectGraceEntry>();
 const deviceConnectWaitersByUser = new Map<string, Set<(conn: ConnectedDeviceSocket) => void>>();
 const pendingAckByRequestId = new Map<string, PendingAckDispatch>();
-const aliveSockets = new WeakSet<WebSocket>();
+const missedPingCount = new WeakMap<WebSocket, number>();
 
 function clearDisconnectGrace(deviceId: string) {
   const entry = disconnectTimersByDeviceId.get(deviceId);
@@ -201,7 +202,7 @@ export async function resolveConnectedDeviceForUser(
     const ok = await pingSocket(conn.socket, PING_PROBE_TIMEOUT_MS);
     if (ok && conn.socket.readyState === WebSocket.OPEN) {
       conn.lastSeenAt = new Date();
-      aliveSockets.add(conn.socket);
+      missedPingCount.set(conn.socket, 0);
       return conn;
     }
     // Terminate half-dead socket so phone reconnects cleanly, then wait briefly
@@ -498,9 +499,9 @@ export function attachWebSocketHub(server: HttpServer) {
   const deviceWss = new WebSocketServer({ noServer: true });
 
   const onClientConnected = (ws: WebSocket, userId: string) => {
-    aliveSockets.add(ws);
+    missedPingCount.set(ws, 0);
     ws.on('pong', () => {
-      aliveSockets.add(ws);
+      missedPingCount.set(ws, 0);
     });
 
     let set = clientSocketsByUser.get(userId);
@@ -528,7 +529,7 @@ export function attachWebSocketHub(server: HttpServer) {
     });
 
     ws.on('message', (data: RawData) => {
-      aliveSockets.add(ws);
+      missedPingCount.set(ws, 0);
       try {
         const msg = JSON.parse(data.toString());
         if (msg?.type === 'PING') {
@@ -552,9 +553,9 @@ export function attachWebSocketHub(server: HttpServer) {
     ws: WebSocket,
     deviceInfo: { id: string; userId: string; deviceName: string }
   ) => {
-    aliveSockets.add(ws);
+    missedPingCount.set(ws, 0);
     ws.on('pong', () => {
-      aliveSockets.add(ws);
+      missedPingCount.set(ws, 0);
       const current = deviceSocketsById.get(deviceInfo.id);
       if (current && current.socket === ws) {
         current.lastSeenAt = new Date();
@@ -629,7 +630,7 @@ export function attachWebSocketHub(server: HttpServer) {
     }
 
     ws.on('message', (buf: RawData) => {
-      aliveSockets.add(ws);
+      missedPingCount.set(ws, 0);
       conn.lastSeenAt = new Date();
       handleDeviceMessage(conn, buf.toString()).catch((err) => {
         console.error('[wsHub] Device message error:', err);
@@ -678,11 +679,12 @@ export function attachWebSocketHub(server: HttpServer) {
     const sweepSet = (sockets: Set<WebSocket>) => {
       for (const ws of sockets) {
         if (ws.readyState !== WebSocket.OPEN) continue;
-        if (!aliveSockets.has(ws)) {
+        const missed = missedPingCount.get(ws) ?? 0;
+        if (missed >= MAX_MISSED_PINGS) {
           ws.terminate();
           continue;
         }
-        aliveSockets.delete(ws);
+        missedPingCount.set(ws, missed + 1);
         try {
           ws.ping();
         } catch {

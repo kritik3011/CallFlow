@@ -19,6 +19,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import java.lang.ref.WeakReference
 
 class MainActivity : AppCompatActivity() {
 
@@ -140,6 +141,7 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         CallFlowService.isMainForeground = true
+        CallFlowService.activeMainActivity = WeakReference(this)
         updatePermissionSummary()
         refreshLastDispatchCard()
 
@@ -154,6 +156,9 @@ class MainActivity : AppCompatActivity() {
 
     override fun onPause() {
         CallFlowService.isMainForeground = false
+        if (CallFlowService.activeMainActivity?.get() === this) {
+            CallFlowService.activeMainActivity = null
+        }
         super.onPause()
     }
 
@@ -192,7 +197,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun autoOpenDialerIfFresh(phoneNumber: String, callRequestId: String?) {
+    fun autoOpenDialerIfFresh(phoneNumber: String, callRequestId: String?) {
         val uiPrefs = getSharedPreferences(CallFlowService.UI_PREFS, MODE_PRIVATE)
         val alreadyDialed = uiPrefs.getString("lastAutoDialedRequestId", null)
         if (!callRequestId.isNullOrBlank() && callRequestId == alreadyDialed) return

@@ -209,7 +209,7 @@ export function PhoneProvider({ children }: { children: React.ReactNode }) {
                       : d
                   )
                 );
-              }, 2500);
+              }, 4500);
               disconnectTimersRef.current.set(p.deviceId, timer);
               return;
             }

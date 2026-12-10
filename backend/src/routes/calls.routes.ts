@@ -367,41 +367,22 @@ callsRouter.post('/dispatch', async (req: Request, res: Response, next: NextFunc
       );
     }
 
-    const callLog = await prisma.$transaction(async (tx) => {
-      const created = await tx.callLog.create({
-        data: {
-          leadId: lead?.id ?? null,
-          userId: req.user!.id,
-          deviceId: connectedDevice?.deviceId ?? null,
-          phoneNumber: rawPhone,
-          normalizedPhone,
-          direction: CallDirection.OUTGOING,
-          state: CallState.INITIATED,
-          dataSource: body.mode === 'ANDROID' ? CallDataSource.TELEPHONY_CALLBACK : CallDataSource.MANUAL,
-          startedAt: new Date(),
-        },
-        include: {
-          lead: { select: { id: true, name: true, normalizedPhone: true, status: true } },
-          device: { select: { id: true, deviceName: true } },
-        },
-      });
-
-      if (lead) {
-        await tx.activityLog.create({
-          data: {
-            leadId: lead.id,
-            userId: req.user!.id,
-            actionType: body.mode === 'ANDROID' ? 'CALL_DISPATCHED' : 'MANUAL_CALL_STARTED',
-            title:
-              body.mode === 'ANDROID'
-                ? `Sent number to Android phone (${connectedDevice?.deviceName})`
-                : `Started manual call log for ${displayPhone}`,
-            metadata: { callLogId: created.id, deviceId: connectedDevice?.deviceId ?? null },
-          },
-        });
-      }
-
-      return created;
+    const callLog = await prisma.callLog.create({
+      data: {
+        leadId: lead?.id ?? null,
+        userId: req.user!.id,
+        deviceId: connectedDevice?.deviceId ?? null,
+        phoneNumber: rawPhone,
+        normalizedPhone,
+        direction: CallDirection.OUTGOING,
+        state: CallState.INITIATED,
+        dataSource: body.mode === 'ANDROID' ? CallDataSource.TELEPHONY_CALLBACK : CallDataSource.MANUAL,
+        startedAt: new Date(),
+      },
+      include: {
+        lead: { select: { id: true, name: true, normalizedPhone: true, status: true } },
+        device: { select: { id: true, deviceName: true } },
+      },
     });
 
     if (body.mode === 'ANDROID') {
@@ -424,6 +405,21 @@ callsRouter.post('/dispatch', async (req: Request, res: Response, next: NextFunc
         });
         throw new AppError('Lost connection to Android phone while dispatching call', 409, 'PHONE_DISCONNECTED');
       }
+    }
+
+    if (lead) {
+      await prisma.activityLog.create({
+        data: {
+          leadId: lead.id,
+          userId: req.user!.id,
+          actionType: body.mode === 'ANDROID' ? 'CALL_DISPATCHED' : 'MANUAL_CALL_STARTED',
+          title:
+            body.mode === 'ANDROID'
+              ? `Sent number to Android phone (${connectedDevice?.deviceName})`
+              : `Started manual call log for ${displayPhone}`,
+          metadata: { callLogId: callLog.id, deviceId: connectedDevice?.deviceId ?? null },
+        },
+      });
     }
 
     broadcastToUserClients(req.user!.id, {

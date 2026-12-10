@@ -29,6 +29,7 @@ import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import org.json.JSONObject
+import java.lang.ref.WeakReference
 import java.util.concurrent.TimeUnit
 
 class CallFlowService : Service() {
@@ -36,10 +37,10 @@ class CallFlowService : Service() {
     private lateinit var prefs: SecurePrefs
     private val mainHandler = Handler(Looper.getMainLooper())
     private val httpClient = OkHttpClient.Builder()
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .writeTimeout(10, TimeUnit.SECONDS)
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .writeTimeout(12, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
-        .pingInterval(15, TimeUnit.SECONDS)
+        .pingInterval(45, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
         .build()
 
@@ -74,12 +75,26 @@ class CallFlowService : Service() {
             } else if (!isConnecting) {
                 connectWebSocket(force = false)
             }
-            mainHandler.postDelayed(this, 15_000L)
+            mainHandler.postDelayed(this, 20_000L)
         }
     }
 
     private val reconnectRunnable = Runnable {
         if (shouldRun && !isConnected && !isConnecting) {
+            connectWebSocket(force = false)
+        }
+    }
+
+    private val delayedDisconnectBroadcast = Runnable {
+        if (!isConnected && shouldRun) {
+            updateServiceNotification("Reconnecting to desktop...")
+            broadcastStatus("DISCONNECTED", "Reconnecting to desktop...")
+        }
+    }
+
+    private val networkAvailableReconnect = Runnable {
+        if (shouldRun && !isConnected && !isConnecting) {
+            reconnectAttempt = 0
             connectWebSocket(force = false)
         }
     }
@@ -178,12 +193,8 @@ class CallFlowService : Service() {
         val cb = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
                 if (!shouldRun) return
-                mainHandler.post {
-                    if (shouldRun && !isConnected && !isConnecting) {
-                        reconnectAttempt = 0
-                        connectWebSocket(force = false)
-                    }
-                }
+                mainHandler.removeCallbacks(networkAvailableReconnect)
+                mainHandler.postDelayed(networkAvailableReconnect, 400L)
             }
 
             override fun onLost(network: Network) {
@@ -192,7 +203,7 @@ class CallFlowService : Service() {
                     if (shouldRun && !isConnected && !isConnecting) {
                         connectWebSocket(force = false)
                     }
-                }, 1_500L)
+                }, 2_500L)
             }
         }
         networkCallback = cb
@@ -227,7 +238,9 @@ class CallFlowService : Service() {
         connectStartedAtMs = System.currentTimeMillis()
         previousSocket?.close(1000, "Reconnecting")
 
-        broadcastStatus("CONNECTING", "Connecting to desktop...")
+        if (!force) {
+            broadcastStatus("CONNECTING", "Connecting to desktop...")
+        }
 
         val wsUrl = serverUrl
             .replaceFirst("https://", "wss://")
@@ -245,6 +258,7 @@ class CallFlowService : Service() {
                 isConnected = true
                 reconnectAttempt = 0
                 mainHandler.removeCallbacks(reconnectRunnable)
+                mainHandler.removeCallbacks(delayedDisconnectBroadcast)
                 updateServiceNotification("Connected to CallFlow desktop")
                 broadcastStatus("CONNECTED", "Connected to desktop")
                 mainHandler.removeCallbacks(heartbeatRunnable)
@@ -265,15 +279,16 @@ class CallFlowService : Service() {
                 if (code == 4001) {
                     shouldRun = false
                     mainHandler.removeCallbacks(heartbeatRunnable)
+                    mainHandler.removeCallbacks(delayedDisconnectBroadcast)
                     updateServiceNotification("Device unpaired")
                     broadcastStatus("DISCONNECTED", "Device unpaired from desktop")
                 } else if (shouldRun) {
-                    updateServiceNotification("Reconnecting ($reason)...")
-                    broadcastStatus("DISCONNECTED", "Reconnecting to desktop...")
                     val delay = nextReconnectDelayMs()
                     mainHandler.postDelayed(reconnectRunnable, delay)
+                    mainHandler.removeCallbacks(delayedDisconnectBroadcast)
+                    mainHandler.postDelayed(delayedDisconnectBroadcast, 5_000L)
                     mainHandler.removeCallbacks(heartbeatRunnable)
-                    mainHandler.postDelayed(heartbeatRunnable, 15_000L)
+                    mainHandler.postDelayed(heartbeatRunnable, 20_000L)
                 } else {
                     mainHandler.removeCallbacks(heartbeatRunnable)
                     updateServiceNotification("Disconnected ($reason)")
@@ -287,13 +302,13 @@ class CallFlowService : Service() {
                 isConnecting = false
                 isConnected = false
                 mainHandler.removeCallbacks(reconnectRunnable)
-                updateServiceNotification("Reconnecting to desktop...")
-                broadcastStatus("DISCONNECTED", t.message ?: "Connection lost, reconnecting...")
                 if (shouldRun) {
                     val delay = nextReconnectDelayMs()
                     mainHandler.postDelayed(reconnectRunnable, delay)
+                    mainHandler.removeCallbacks(delayedDisconnectBroadcast)
+                    mainHandler.postDelayed(delayedDisconnectBroadcast, 5_000L)
                     mainHandler.removeCallbacks(heartbeatRunnable)
-                    mainHandler.postDelayed(heartbeatRunnable, 15_000L)
+                    mainHandler.postDelayed(heartbeatRunnable, 20_000L)
                 }
             }
         })
@@ -333,6 +348,34 @@ class CallFlowService : Service() {
             activeCallDispatchedAtMs = System.currentTimeMillis()
             sawOffhook = false
 
+            // Launch native Android dialer immediately on front of main looper queue (zero IPC delay)
+            val dialIntent = buildDialIntent(phoneNumber, newTask = true)
+            val dialPendingIntent = PendingIntent.getActivity(
+                this,
+                callRequestId.hashCode(),
+                dialIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val canBgLaunch = Settings.canDrawOverlays(this) || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q
+
+            mainHandler.postAtFrontOfQueue {
+                val fgActivity = activeMainActivity?.get()
+                if (isMainForeground && fgActivity != null && !fgActivity.isFinishing) {
+                    fgActivity.autoOpenDialerIfFresh(phoneNumber, callRequestId)
+                } else {
+                    val launched = runCatching {
+                        if (canBgLaunch) {
+                            markAutoDialed(this, callRequestId)
+                        }
+                        startActivity(dialIntent)
+                        true
+                    }.getOrDefault(false)
+                    if (!launched) {
+                        runCatching { dialPendingIntent.send() }
+                    }
+                }
+            }
+
             // Persist latest dispatched lead for MainActivity UI display and auto-dialer
             uiPrefs.edit()
                 .putString("lastLeadName", leadName)
@@ -343,30 +386,7 @@ class CallFlowService : Service() {
                 .apply()
 
             broadcastCallDispatched(callRequestId, leadName, displayPhone, phoneNumber)
-
-            // Launch native Android dialer pre-filled with the number (ACTION_DIAL: no automatic calling)
-            val dialIntent = buildDialIntent(phoneNumber, newTask = true)
-
-            // Also show high-priority tap-to-dial notification (handles locked screen / background restrictions)
-            val dialPendingIntent = PendingIntent.getActivity(
-                this,
-                callRequestId.hashCode(),
-                dialIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            )
             postDialDispatchNotification(leadName, displayPhone, course, dialPendingIntent)
-
-            val canBgLaunch = Settings.canDrawOverlays(this) || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q
-            if (!isMainForeground) {
-                mainHandler.post {
-                    runCatching {
-                        if (canBgLaunch) {
-                            markAutoDialed(this, callRequestId)
-                        }
-                        startActivity(dialIntent)
-                    }
-                }
-            }
 
             sendWsEvent(
                 "CALL_ACK",
@@ -620,12 +640,19 @@ class CallFlowService : Service() {
         @Volatile
         var isMainForeground: Boolean = false
 
+        @Volatile
+        var activeMainActivity: WeakReference<MainActivity>? = null
+
         fun buildDialIntent(phoneNumber: String, newTask: Boolean = true): Intent {
             val cleaned = phoneNumber.trim().replace(Regex("[^0-9+*#]"), "")
             val targetPhone = if (cleaned.isNotBlank()) cleaned else phoneNumber.trim()
             return Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", targetPhone, null)).apply {
                 if (newTask) {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                    addFlags(
+                        Intent.FLAG_ACTIVITY_NEW_TASK or
+                            Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or
+                            Intent.FLAG_ACTIVITY_CLEAR_TOP
+                    )
                 }
             }
         }
