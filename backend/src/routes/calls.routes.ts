@@ -442,7 +442,7 @@ callsRouter.post('/dispatch', async (req: Request, res: Response, next: NextFunc
         dispatchedToDevice: connectedDevice?.deviceName ?? null,
         note:
           body.mode === 'ANDROID'
-            ? 'Number sent to your Android dialer. Tap Call on your phone to place the SIM call.'
+            ? 'Number sent to your Android phone to place the call automatically.'
             : 'Manual offline call record started.',
       },
     });

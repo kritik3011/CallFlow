@@ -303,7 +303,7 @@ export function PairPhoneModal() {
                   <div className="p-3 rounded-xl bg-indigo-50/80 dark:bg-indigo-500/10 border border-indigo-200/70 dark:border-indigo-500/20 text-xs text-slate-700 dark:text-slate-300 flex gap-2.5">
                     <ShieldCheck className="w-4 h-4 text-brand-600 dark:text-indigo-400 shrink-0 mt-0.5" />
                     <div>
-                      Clicking <strong>Call</strong> sends the phone number to your Android native dialer (<code>ACTION_DIAL</code>) so you confirm and place SIM calls safely without manual typing.
+                      Clicking <strong>Call</strong> sends the phone number to your Android phone to automatically place the call (<code>ACTION_CALL</code> when permitted) or open the pre-filled dialer without manual typing.
                     </div>
                   </div>
                 </div>

@@ -19,6 +19,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import com.google.android.material.switchmaterial.SwitchMaterial
 import java.lang.ref.WeakReference
 
 class MainActivity : AppCompatActivity() {
@@ -29,8 +30,10 @@ class MainActivity : AppCompatActivity() {
     private lateinit var cardLastCall: LinearLayout
     private lateinit var tvLastLead: TextView
     private lateinit var btnRedial: Button
+    private lateinit var btnCallPermission: Button
     private lateinit var btnOverlayPermission: Button
     private lateinit var btnBatteryOptimization: Button
+    private lateinit var switchAutoCall: SwitchMaterial
     private lateinit var tvPermSummary: TextView
 
     private val requestPermissions = registerForActivityResult(
@@ -73,9 +76,24 @@ class MainActivity : AppCompatActivity() {
         cardLastCall = findViewById(R.id.cardLastCall)
         tvLastLead = findViewById(R.id.tvLastLead)
         btnRedial = findViewById(R.id.btnOpenDialerAgain)
+        btnCallPermission = findViewById(R.id.btnCallPermission)
         btnOverlayPermission = findViewById(R.id.btnOverlayPermission)
         btnBatteryOptimization = findViewById(R.id.btnBatteryOptimization)
+        switchAutoCall = findViewById(R.id.switchAutoCall)
         tvPermSummary = findViewById(R.id.tvPermSummary)
+
+        btnCallPermission.setOnClickListener {
+            requestPermissions.launch(arrayOf(Manifest.permission.CALL_PHONE))
+        }
+
+        switchAutoCall.isChecked = CallFlowService.isAutoCallEnabled(this)
+        switchAutoCall.setOnCheckedChangeListener { _, isChecked ->
+            CallFlowService.setAutoCallEnabled(this, isChecked)
+            if (isChecked && !CallFlowService.hasCallPhonePermission(this)) {
+                requestPermissions.launch(arrayOf(Manifest.permission.CALL_PHONE))
+            }
+            updatePermissionSummary()
+        }
 
         btnOverlayPermission.setOnClickListener {
             openOverlaySettings()
@@ -191,9 +209,7 @@ class MainActivity : AppCompatActivity() {
         cardLastCall.visibility = View.VISIBLE
         tvLastLead.text = "$leadName\n$phone"
         btnRedial.setOnClickListener {
-            runCatching {
-                startActivity(CallFlowService.buildDialIntent(dialPhone, newTask = false))
-            }
+            CallFlowService.launchDialOrAutoCall(this, dialPhone, newTask = false)
         }
     }
 
@@ -202,10 +218,7 @@ class MainActivity : AppCompatActivity() {
         val alreadyDialed = uiPrefs.getString("lastAutoDialedRequestId", null)
         if (!callRequestId.isNullOrBlank() && callRequestId == alreadyDialed) return
 
-        CallFlowService.markAutoDialed(this, callRequestId)
-        runCatching {
-            startActivity(CallFlowService.buildDialIntent(phoneNumber, newTask = false))
-        }
+        CallFlowService.launchDialOrAutoCall(this, phoneNumber, newTask = false, callRequestId = callRequestId)
     }
 
     private fun openOverlaySettings() {
@@ -225,6 +238,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updatePermissionSummary() {
+        val callPhoneOk = CallFlowService.hasCallPhonePermission(this)
+        val autoCallOn = CallFlowService.isAutoCallEnabled(this)
         val overlayOk = Settings.canDrawOverlays(this)
         val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
         val batteryOk = pm?.isIgnoringBatteryOptimizations(packageName) == true
@@ -234,10 +249,13 @@ class MainActivity : AppCompatActivity() {
         val logOk = CallLogSyncHelper.hasCallLogPermission(this)
         val camOk = ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
 
+        btnCallPermission.visibility = if (callPhoneOk) View.GONE else View.VISIBLE
         btnOverlayPermission.visibility = if (overlayOk) View.GONE else View.VISIBLE
         btnBatteryOptimization.visibility = if (batteryOk) View.GONE else View.VISIBLE
+        switchAutoCall.isChecked = autoCallOn
 
         tvPermSummary.text = buildString {
+            append("• Direct Auto-Call (No extra tap on phone): ${if (callPhoneOk && autoCallOn) "Active" else if (callPhoneOk) "Paused (Dialer only)" else "Tap Allow Direct Auto-Call above"}\n")
             append("• Keep Connection Alive (Unrestricted Battery): ${if (batteryOk) "Enabled" else "Recommended to prevent drops"}\n")
             append("• Background Auto-Dialer (Display over apps): ${if (overlayOk) "Enabled" else "Needed when app is minimized"}\n")
             append("• Notifications: ${if (notifOk) "Granted" else "Needed for background call alerts"}\n")
@@ -249,15 +267,17 @@ class MainActivity : AppCompatActivity() {
 
     private fun showPermissionRationaleDialog() {
         AlertDialog.Builder(this)
-            .setTitle("Optional Permissions Explained")
+            .setTitle("App Permissions Explained")
             .setMessage(
-                "CallFlow Companion never places calls automatically and never reads your personal contacts.\n\n" +
-                    "• Notifications: Lets you tap incoming call dispatches from your PC.\n" +
+                "CallFlow Companion only dials numbers you click inside your CallFlow CRM dashboard.\n\n" +
+                    "• Make Phone Calls (Auto-Call): Automatically starts the SIM call without tapping Call again on your phone.\n" +
+                    "• Notifications: Lets you see incoming call dispatches when minimized.\n" +
                     "• Phone State: Detects when your SIM call starts and ends.\n" +
-                    "• Call Log: Reads duration of dispatched sales calls so Callyzer-style analytics stay accurate."
+                    "• Call Log: Reads duration of dispatched sales calls so CRM analytics stay accurate."
             )
             .setPositiveButton("Grant Permissions") { _, _ ->
                 val toAsk = mutableListOf(
+                    Manifest.permission.CALL_PHONE,
                     Manifest.permission.READ_PHONE_STATE,
                     Manifest.permission.READ_CALL_LOG,
                     Manifest.permission.CAMERA

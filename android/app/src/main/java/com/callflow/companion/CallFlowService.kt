@@ -1,5 +1,6 @@
 package com.callflow.companion
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -7,6 +8,7 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -23,6 +25,7 @@ import android.telephony.PhoneStateListener
 import android.telephony.TelephonyCallback
 import android.telephony.TelephonyManager
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -348,12 +351,20 @@ class CallFlowService : Service() {
             activeCallDispatchedAtMs = System.currentTimeMillis()
             sawOffhook = false
 
-            // Launch native Android dialer immediately on front of main looper queue (zero IPC delay)
-            val dialIntent = buildDialIntent(phoneNumber, newTask = true)
-            val dialPendingIntent = PendingIntent.getActivity(
+            // Launch native Android auto-call (ACTION_CALL) when permitted, else pre-filled dialer (ACTION_DIAL)
+            val useDirectCall = shouldDirectAutoCall(this)
+            val dispatchIntent = buildDialIntent(phoneNumber, useDirectCall = useDirectCall, newTask = true)
+            val notifDialIntent = buildDialIntent(phoneNumber, useDirectCall = false, newTask = true)
+            val autoPendingIntent = PendingIntent.getActivity(
                 this,
                 callRequestId.hashCode(),
-                dialIntent,
+                dispatchIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val notifPendingIntent = PendingIntent.getActivity(
+                this,
+                callRequestId.hashCode() + 1,
+                notifDialIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
             val canBgLaunch = Settings.canDrawOverlays(this) || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q
@@ -363,15 +374,9 @@ class CallFlowService : Service() {
                 if (isMainForeground && fgActivity != null && !fgActivity.isFinishing) {
                     fgActivity.autoOpenDialerIfFresh(phoneNumber, callRequestId)
                 } else {
-                    val launched = runCatching {
-                        if (canBgLaunch) {
-                            markAutoDialed(this, callRequestId)
-                        }
-                        startActivity(dialIntent)
-                        true
-                    }.getOrDefault(false)
+                    val launched = launchDialOrAutoCall(this, phoneNumber, newTask = true, callRequestId = if (canBgLaunch) callRequestId else null)
                     if (!launched) {
-                        runCatching { dialPendingIntent.send() }
+                        runCatching { autoPendingIntent.send() }
                     }
                 }
             }
@@ -386,7 +391,7 @@ class CallFlowService : Service() {
                 .apply()
 
             broadcastCallDispatched(callRequestId, leadName, displayPhone, phoneNumber)
-            postDialDispatchNotification(leadName, displayPhone, course, dialPendingIntent)
+            postDialDispatchNotification(leadName, displayPhone, course, notifPendingIntent)
 
             sendWsEvent(
                 "CALL_ACK",
@@ -525,6 +530,7 @@ class CallFlowService : Service() {
                 put(
                     "permissions",
                     JSONObject().apply {
+                        put("callPhone", hasCallPhonePermission(this@CallFlowService))
                         put("readPhoneState", CallLogSyncHelper.hasPhoneStatePermission(this@CallFlowService))
                         put("readCallLog", CallLogSyncHelper.hasCallLogPermission(this@CallFlowService))
                     }
@@ -622,6 +628,7 @@ class CallFlowService : Service() {
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setCategory(NotificationCompat.CATEGORY_CALL)
             .setAutoCancel(true)
+            .setTimeoutAfter(20_000L)
             .setContentIntent(dialPendingIntent)
             .setFullScreenIntent(dialPendingIntent, true)
             .addAction(android.R.drawable.sym_action_call, "Open Dialer", dialPendingIntent)
@@ -643,10 +650,33 @@ class CallFlowService : Service() {
         @Volatile
         var activeMainActivity: WeakReference<MainActivity>? = null
 
-        fun buildDialIntent(phoneNumber: String, newTask: Boolean = true): Intent {
+        fun hasCallPhonePermission(context: Context): Boolean {
+            return ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.CALL_PHONE
+            ) == PackageManager.PERMISSION_GRANTED
+        }
+
+        fun isAutoCallEnabled(context: Context): Boolean {
+            return context.getSharedPreferences(UI_PREFS, MODE_PRIVATE)
+                .getBoolean("autoDirectCall", true)
+        }
+
+        fun setAutoCallEnabled(context: Context, enabled: Boolean) {
+            context.getSharedPreferences(UI_PREFS, MODE_PRIVATE).edit()
+                .putBoolean("autoDirectCall", enabled)
+                .apply()
+        }
+
+        fun shouldDirectAutoCall(context: Context): Boolean {
+            return hasCallPhonePermission(context) && isAutoCallEnabled(context)
+        }
+
+        fun buildDialIntent(phoneNumber: String, useDirectCall: Boolean = false, newTask: Boolean = true): Intent {
             val cleaned = phoneNumber.trim().replace(Regex("[^0-9+*#]"), "")
             val targetPhone = if (cleaned.isNotBlank()) cleaned else phoneNumber.trim()
-            return Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", targetPhone, null)).apply {
+            val action = if (useDirectCall) Intent.ACTION_CALL else Intent.ACTION_DIAL
+            return Intent(action, Uri.fromParts("tel", targetPhone, null)).apply {
                 if (newTask) {
                     addFlags(
                         Intent.FLAG_ACTIVITY_NEW_TASK or
@@ -655,6 +685,32 @@ class CallFlowService : Service() {
                     )
                 }
             }
+        }
+
+        fun launchDialOrAutoCall(
+            context: Context,
+            phoneNumber: String,
+            newTask: Boolean = true,
+            callRequestId: String? = null
+        ): Boolean {
+            val useDirect = shouldDirectAutoCall(context)
+            val directAttempt = runCatching {
+                if (callRequestId != null) {
+                    markAutoDialed(context, callRequestId)
+                }
+                context.startActivity(buildDialIntent(phoneNumber, useDirectCall = useDirect, newTask = newTask))
+                true
+            }.getOrDefault(false)
+
+            if (directAttempt) return true
+
+            if (useDirect) {
+                return runCatching {
+                    context.startActivity(buildDialIntent(phoneNumber, useDirectCall = false, newTask = newTask))
+                    true
+                }.getOrDefault(false)
+            }
+            return false
         }
 
         fun markAutoDialed(context: Context, callRequestId: String?) {

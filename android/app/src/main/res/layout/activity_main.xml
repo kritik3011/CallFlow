@@ -34,10 +34,18 @@
             android:textSize="13sp" />
 
         <Button
-            android:id="@+id/btnOverlayPermission"
+            android:id="@+id/btnCallPermission"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="10dp"
+            android:text="Allow Direct Auto-Call (Skip Pressing Call on Phone)"
+            android:visibility="gone" />
+
+        <Button
+            android:id="@+id/btnOverlayPermission"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
             android:text="Enable Instant Auto-Dialer (Display Over Apps)"
             android:visibility="gone" />
 
@@ -48,6 +56,14 @@
             android:layout_marginTop="8dp"
             android:text="Keep Connection Alive (Disable Battery Saver)"
             android:visibility="gone" />
+
+        <com.google.android.material.switchmaterial.SwitchMaterial
+            android:id="@+id/switchAutoCall"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:checked="true"
+            android:text="Auto-Call Immediately (without tapping Call on phone)" />
 
         <LinearLayout
             android:layout_width="match_parent"
