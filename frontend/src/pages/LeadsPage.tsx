@@ -8,6 +8,7 @@ import {
   FileSpreadsheet,
   Filter,
   PhoneCall,
+  PhoneForwarded,
   Plus,
   Search,
   Smartphone,
@@ -75,6 +76,18 @@ export function LeadsPage() {
   const [totalPages, setTotalPages] = useState(1);
   const [totalCount, setTotalCount] = useState(0);
   const [loading, setLoading] = useState(true);
+
+  const [selectedLeadIds, setSelectedLeadIds] = useState<string[]>([]);
+  const [showDialerAssignModal, setShowDialerAssignModal] = useState(false);
+  const [salespeople, setSalespeople] = useState<Array<{ id: string; name: string; role: string; isActive: boolean }>>([]);
+  const [dialerForm, setDialerForm] = useState({
+    name: '',
+    salespersonId: user?.id ?? '',
+    gapSeconds: 30,
+    preventDuplicates: true,
+  });
+  const [assigningDialer, setAssigningDialer] = useState(false);
+  const [assignDialerError, setAssignDialerError] = useState('');
 
   const [selectedLeadId, setSelectedLeadId] = useState<string | null>(null);
   const [showAdd, setShowAdd] = useState(false);
@@ -151,6 +164,67 @@ export function LeadsPage() {
       setSortOrder('asc');
     }
     setPage(1);
+  };
+
+  const toggleLeadSelected = (id: string) => {
+    setSelectedLeadIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+    );
+  };
+
+  const toggleSelectAllOnPage = () => {
+    const pageIds = leads.map((l) => l.id);
+    const allSelected = pageIds.length > 0 && pageIds.every((id) => selectedLeadIds.includes(id));
+    if (allSelected) {
+      setSelectedLeadIds((prev) => prev.filter((id) => !pageIds.includes(id)));
+    } else {
+      setSelectedLeadIds((prev) => Array.from(new Set([...prev, ...pageIds])));
+    }
+  };
+
+  const openAssignToDialerModal = () => {
+    setAssignDialerError('');
+    setDialerForm((prev) => ({ ...prev, salespersonId: prev.salespersonId || user?.id || '' }));
+    setShowDialerAssignModal(true);
+    if (canDeleteAll && salespeople.length === 0) {
+      api
+        .get('/team/users')
+        .then((res) => {
+          const list = (res.data.data?.users ?? res.data.data ?? []).filter(
+            (u: { isActive: boolean }) => u.isActive
+          );
+          setSalespeople(list);
+        })
+        .catch(() => {});
+    }
+  };
+
+  const handleAssignSelectedToAutoDialer = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (selectedLeadIds.length === 0) return;
+    setAssigningDialer(true);
+    setAssignDialerError('');
+    try {
+      const res = await api.post('/autodialer/campaigns', {
+        name: dialerForm.name.trim() || undefined,
+        salespersonId: canDeleteAll ? dialerForm.salespersonId || user?.id : user?.id,
+        leadIds: selectedLeadIds,
+        gapSeconds: dialerForm.gapSeconds,
+        allowDuplicateLeads: !dialerForm.preventDuplicates,
+        assignLeadsToSalesperson: true,
+      });
+      const created = res.data.data;
+      setShowDialerAssignModal(false);
+      setSelectedLeadIds([]);
+      setBannerMessage(
+        `Assigned ${created.counts.total} selected leads to ${created.salesperson.name} in Progressive Auto Dialer.`
+      );
+      navigate('/auto-dialer');
+    } catch (err) {
+      setAssignDialerError(getApiErrorMessage(err, 'Unable to assign selected leads to Auto Dialer'));
+    } finally {
+      setAssigningDialer(false);
+    }
   };
 
   const handleCallLead = async (lead: LeadItem) => {
@@ -443,12 +517,46 @@ export function LeadsPage() {
         </div>
       )}
 
+      {/* Multi-select Auto Dialer Action Strip */}
+      {selectedLeadIds.length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 rounded-xl bg-brand-50 dark:bg-brand-500/10 border border-brand-200 dark:border-brand-500/30 text-xs">
+          <span className="font-semibold text-brand-900 dark:text-indigo-200">
+            {selectedLeadIds.length} lead{selectedLeadIds.length === 1 ? '' : 's'} selected
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={openAssignToDialerModal}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-brand-600 hover:bg-brand-700 text-white font-semibold"
+            >
+              <PhoneForwarded className="w-3.5 h-3.5" />
+              <span>Assign to Auto Dialer</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setSelectedLeadIds([])}
+              className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300"
+            >
+              Clear
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Leads Table */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-sm text-left">
             <thead className="bg-slate-50 dark:bg-slate-800/80 text-xs uppercase text-slate-500 dark:text-slate-400">
               <tr>
+                <th className="px-3 py-3 w-9">
+                  <input
+                    type="checkbox"
+                    checked={leads.length > 0 && leads.every((l) => selectedLeadIds.includes(l.id))}
+                    onChange={toggleSelectAllOnPage}
+                    title="Select all leads on this page"
+                  />
+                </th>
                 <th className="px-4 py-3">
                   <button onClick={() => toggleSort('name')} className="inline-flex items-center gap-1 hover:text-slate-800 dark:hover:text-slate-200">
                     <span>Customer Name</span>
@@ -483,19 +591,26 @@ export function LeadsPage() {
             <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
               {loading ? (
                 <tr>
-                  <td colSpan={9} className="px-4 py-10 text-center text-slate-500">
+                  <td colSpan={10} className="px-4 py-10 text-center text-slate-500">
                     Loading leads...
                   </td>
                 </tr>
               ) : leads.length === 0 ? (
                 <tr>
-                  <td colSpan={9} className="px-4 py-10 text-center text-slate-500">
+                  <td colSpan={10} className="px-4 py-10 text-center text-slate-500">
                     No leads found. Click "Import Excel" or "Add Lead" to get started.
                   </td>
                 </tr>
               ) : (
                 leads.map((lead) => (
                   <tr key={lead.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
+                    <td className="px-3 py-3">
+                      <input
+                        type="checkbox"
+                        checked={selectedLeadIds.includes(lead.id)}
+                        onChange={() => toggleLeadSelected(lead.id)}
+                      />
+                    </td>
                     <td className="px-4 py-3 font-medium">{lead.name}</td>
                     <td className="px-4 py-3 font-mono text-xs whitespace-nowrap">{lead.normalizedPhone}</td>
                     <td className="px-4 py-3 text-xs">{lead.course?.name ?? '—'}</td>
@@ -701,6 +816,93 @@ export function LeadsPage() {
                   className="px-4 py-2 rounded-lg bg-brand-600 hover:bg-brand-700 text-white text-sm font-semibold"
                 >
                   {saving ? 'Saving...' : 'Create Lead'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Assign Selected Leads to Progressive Auto Dialer Modal */}
+      {showDialerAssignModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4">
+          <div className="w-full max-w-md rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-bold">
+                Send {selectedLeadIds.length} Lead{selectedLeadIds.length === 1 ? '' : 's'} to Auto Dialer
+              </h3>
+              <button onClick={() => setShowDialerAssignModal(false)}>
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            {assignDialerError && (
+              <div className="px-3 py-2 rounded-lg bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/30 text-xs text-rose-700 dark:text-rose-300">
+                {assignDialerError}
+              </div>
+            )}
+            <form onSubmit={handleAssignSelectedToAutoDialer} className="space-y-3 text-xs">
+              <div>
+                <label className="block font-semibold mb-1">Campaign Name (optional)</label>
+                <input
+                  type="text"
+                  placeholder="Selected Leads Campaign"
+                  value={dialerForm.name}
+                  onChange={(e) => setDialerForm({ ...dialerForm, name: e.target.value })}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
+                />
+              </div>
+              {canDeleteAll && (
+                <div>
+                  <label className="block font-semibold mb-1">Assign To Salesperson</label>
+                  <select
+                    value={dialerForm.salespersonId}
+                    onChange={(e) => setDialerForm({ ...dialerForm, salespersonId: e.target.value })}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
+                  >
+                    {salespeople.map((sp) => (
+                      <option key={sp.id} value={sp.id}>
+                        {sp.name} ({sp.role})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+              <div>
+                <label className="block font-semibold mb-1">Gap Between Calls (seconds)</label>
+                <select
+                  value={dialerForm.gapSeconds}
+                  onChange={(e) => setDialerForm({ ...dialerForm, gapSeconds: Number(e.target.value) })}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
+                >
+                  {[10, 15, 20, 30, 45, 60].map((s) => (
+                    <option key={s} value={s}>
+                      {s} seconds
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <label className="flex items-center gap-2 cursor-pointer pt-1">
+                <input
+                  type="checkbox"
+                  checked={dialerForm.preventDuplicates}
+                  onChange={(e) => setDialerForm({ ...dialerForm, preventDuplicates: e.target.checked })}
+                />
+                <span>Prevent duplicate calling inside this campaign</span>
+              </label>
+              <div className="flex justify-end gap-2 pt-3 border-t border-slate-200 dark:border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setShowDialerAssignModal(false)}
+                  className="px-4 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-semibold"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={assigningDialer}
+                  className="px-4 py-2 rounded-lg bg-brand-600 hover:bg-brand-700 text-white text-xs font-semibold disabled:opacity-40"
+                >
+                  {assigningDialer ? 'Assigning...' : 'Create & Open Dialer'}
                 </button>
               </div>
             </form>

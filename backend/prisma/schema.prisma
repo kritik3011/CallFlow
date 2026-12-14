@@ -101,6 +101,24 @@ enum RecordingStatus {
   UNAVAILABLE
 }
 
+enum AutoDialerCampaignStatus {
+  IDLE
+  RUNNING
+  PAUSED
+  COOLDOWN
+  COMPLETED
+  STOPPED
+}
+
+enum AutoDialerItemStatus {
+  PENDING
+  DIALING
+  CONNECTED
+  COMPLETED
+  SKIPPED
+  FAILED
+}
+
 model User {
   id              String           @id @default(uuid())
   email           String           @unique
@@ -129,6 +147,8 @@ model User {
   updatedSettings     AppSetting[]
   salespersonRecordings CallRecording[] @relation("SalespersonRecordings")
   deletedRecordings     CallRecording[] @relation("DeletedRecordings")
+  autoDialerCampaigns   AutoDialerCampaign[] @relation("SalespersonCampaigns")
+  createdCampaigns      AutoDialerCampaign[] @relation("CreatedCampaigns")
 
   @@index([role])
   @@index([isActive])
@@ -229,8 +249,9 @@ model Lead {
   dispositions CallDisposition[]
   followUps    FollowUp[]
   assignments  LeadAssignment[]
-  activities   ActivityLog[]
-  recordings   CallRecording[]
+  activities      ActivityLog[]
+  recordings      CallRecording[]
+  autoDialerItems AutoDialerItem[]
 
   @@index([normalizedPhone])
   @@index([status])
@@ -354,8 +375,9 @@ model CallLog {
   lead        Lead?            @relation(fields: [leadId], references: [id], onDelete: SetNull)
   user        User?            @relation(fields: [userId], references: [id], onDelete: SetNull)
   device      Device?          @relation(fields: [deviceId], references: [id], onDelete: SetNull)
-  disposition CallDisposition?
-  recording   CallRecording?
+  disposition     CallDisposition?
+  recording       CallRecording?
+  autoDialerItems AutoDialerItem[]
 
   @@index([leadId])
   @@index([userId])
@@ -478,4 +500,58 @@ model CallRecording {
   @@index([deletedAt])
   @@index([retentionExpiresAt])
   @@index([createdAt])
+}
+
+model AutoDialerCampaign {
+  id                   String                   @id @default(uuid())
+  name                 String
+  salespersonId        String
+  createdById          String?
+  status               AutoDialerCampaignStatus @default(IDLE)
+  gapSeconds           Int                      @default(15)
+  allowDuplicateLeads  Boolean                  @default(false)
+  simSlot              Int?
+  currentItemId        String?
+  currentCallLogId     String?
+  nextCallScheduledAt  DateTime?
+  cooldownRemainingSec Int                      @default(0)
+  lastError            String?
+  startedAt            DateTime?
+  pausedAt             DateTime?
+  completedAt          DateTime?
+  createdAt            DateTime                 @default(now())
+  updatedAt            DateTime                 @updatedAt
+
+  salesperson User             @relation("SalespersonCampaigns", fields: [salespersonId], references: [id], onDelete: Cascade)
+  createdBy   User?            @relation("CreatedCampaigns", fields: [createdById], references: [id], onDelete: SetNull)
+  items       AutoDialerItem[]
+
+  @@index([salespersonId])
+  @@index([status])
+  @@index([createdAt])
+}
+
+model AutoDialerItem {
+  id           String               @id @default(uuid())
+  campaignId   String
+  leadId       String
+  sortOrder    Int                  @default(0)
+  status       AutoDialerItemStatus @default(PENDING)
+  callLogId    String?
+  outcome      String?
+  attemptCount Int                  @default(0)
+  lastError    String?
+  dialedAt     DateTime?
+  endedAt      DateTime?
+  createdAt    DateTime             @default(now())
+  updatedAt    DateTime             @updatedAt
+
+  campaign AutoDialerCampaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  lead     Lead               @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  callLog  CallLog?           @relation(fields: [callLogId], references: [id], onDelete: SetNull)
+
+  @@index([campaignId, sortOrder])
+  @@index([campaignId, status])
+  @@index([campaignId, leadId])
+  @@index([callLogId])
 }

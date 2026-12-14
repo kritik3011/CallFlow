@@ -273,6 +273,8 @@ class MainActivity : AppCompatActivity() {
         val stateOk = CallLogSyncHelper.hasPhoneStatePermission(this)
         val logOk = CallLogSyncHelper.hasCallLogPermission(this)
         val camOk = ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        val sims = TelecomCallHelper.getSimAccounts(this)
+        val simSummary = if (sims.isNotEmpty()) sims.joinToString(", ") { "${it.label}: ${it.carrier ?: "Ready"}" } else if (stateOk) "Default SIM" else "Grant Phone State"
 
         btnCallPermission.visibility = if (callPhoneOk) View.GONE else View.VISIBLE
         btnRecordingPermission.visibility = if (audioPermOk) View.GONE else View.VISIBLE
@@ -286,6 +288,7 @@ class MainActivity : AppCompatActivity() {
 
         tvPermSummary.text = buildString {
             append("• Direct Auto-Call (No extra tap on phone): ${if (callPhoneOk && autoCallOn) "Active" else if (callPhoneOk) "Paused (Dialer only)" else "Tap Allow Direct Auto-Call above"}\n")
+            append("• Mobile SIMs (Telecom API): $simSummary\n")
             append("• OEM Call Recording Sync: ${if (audioPermOk) "${capability.mode} (${if (consentOk) "Consent Confirmed" else "Consent Needed"})" else "Grant Media Audio permission"}\n")
             append("• Keep Connection Alive (Unrestricted Battery): ${if (batteryOk) "Enabled" else "Recommended to prevent drops"}\n")
             append("• Background Auto-Dialer (Display over apps): ${if (overlayOk) "Enabled" else "Needed when app is minimized"}\n")

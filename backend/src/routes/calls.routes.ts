@@ -22,6 +22,7 @@ import {
   hashDeviceToken,
   resolveConnectedDeviceForUser,
 } from '../services/wsHub';
+import { onAutoDialerCallEnded } from '../services/autoDialer.service';
 
 export const callsRouter = Router();
 
@@ -488,6 +489,14 @@ callsRouter.patch('/:id/state', async (req: Request, res: Response, next: NextFu
       },
     });
 
+    if (isTerminal) {
+      await onAutoDialerCallEnded({
+        callLogId: updated.id,
+        state: updated.state,
+        durationSeconds: updated.durationSeconds,
+      }).catch(() => {});
+    }
+
     res.json({ success: true, data: updated });
   } catch (err) {
     next(err);
@@ -631,6 +640,13 @@ callsRouter.post('/:id/disposition', async (req: Request, res: Response, next: N
 
       return { callLog: updatedCall, disposition, lead: updatedLead, followUp };
     });
+
+    await onAutoDialerCallEnded({
+      callLogId: result.callLog.id,
+      state: result.callLog.state,
+      durationSeconds: result.callLog.durationSeconds,
+      outcome: result.callLog.outcome,
+    }).catch(() => {});
 
     res.json({ success: true, data: result });
   } catch (err) {

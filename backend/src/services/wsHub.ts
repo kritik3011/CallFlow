@@ -7,6 +7,12 @@ import { env } from '../config/env';
 import { prisma } from '../db/prisma';
 import { normalizeIndianPhone } from './phone.service';
 
+interface SimAccountInfo {
+  slot: number;
+  label: string;
+  carrier?: string;
+}
+
 interface ConnectedDeviceSocket {
   socket: WebSocket;
   deviceId: string;
@@ -14,7 +20,29 @@ interface ConnectedDeviceSocket {
   deviceName: string;
   batteryLevel?: number | null;
   networkType?: string | null;
+  isInCall?: boolean;
+  simAccounts?: SimAccountInfo[];
   lastSeenAt: Date;
+}
+
+function notifyAutoDialerCallEnded(params: {
+  callLogId: string;
+  state: CallState;
+  durationSeconds?: number;
+}) {
+  void import('./autoDialer.service')
+    .then(({ onAutoDialerCallEnded }) => onAutoDialerCallEnded(params))
+    .catch((err) => {
+      console.error('[wsHub] AutoDialer call-ended hook failed:', err);
+    });
+}
+
+function notifyAutoDialerDeviceDisconnected(userId: string) {
+  void import('./autoDialer.service')
+    .then(({ onAutoDialerDeviceDisconnected }) => onAutoDialerDeviceDisconnected(userId))
+    .catch((err) => {
+      console.error('[wsHub] AutoDialer disconnect hook failed:', err);
+    });
 }
 
 interface DisconnectGraceEntry {
@@ -170,6 +198,20 @@ export function getConnectedDeviceForUser(userId: string, preferredDeviceId?: st
   return latest;
 }
 
+export function getDeviceLiveMetadata(deviceId: string): {
+  isInCall: boolean;
+  simAccounts: SimAccountInfo[];
+} {
+  const conn = deviceSocketsById.get(deviceId);
+  if (!conn || conn.socket.readyState !== WebSocket.OPEN) {
+    return { isInCall: false, simAccounts: [] };
+  }
+  return {
+    isInCall: Boolean(conn.isInCall),
+    simAccounts: conn.simAccounts ?? [],
+  };
+}
+
 export function isDeviceLive(deviceId: string): boolean {
   const conn = deviceSocketsById.get(deviceId);
   return Boolean(conn && conn.socket.readyState === WebSocket.OPEN) || disconnectTimersByDeviceId.has(deviceId);
@@ -232,6 +274,8 @@ export function dispatchCallToConnectedDevice(params: {
   displayPhone: string;
   courseInterest?: string | null;
   leadStatus?: string | null;
+  simSlot?: number | null;
+  autoDialerCampaignId?: string | null;
 }): { dispatched: boolean; deviceId?: string; deviceName?: string } {
   const conn = getConnectedDeviceForUser(params.userId, params.preferredDeviceId);
   if (!conn) {
@@ -246,6 +290,8 @@ export function dispatchCallToConnectedDevice(params: {
     displayPhone: params.displayPhone,
     courseInterest: params.courseInterest ?? null,
     leadStatus: params.leadStatus ?? null,
+    simSlot: params.simSlot ?? null,
+    autoDialerCampaignId: params.autoDialerCampaignId ?? null,
     timestamp: new Date().toISOString(),
   };
 
@@ -306,11 +352,25 @@ async function handleDeviceMessage(conn: ConnectedDeviceSocket, raw: string) {
   if (type === 'HEARTBEAT' || type === 'PING') {
     const prevBattery = conn.batteryLevel;
     const prevNetwork = conn.networkType;
+    const prevInCall = conn.isInCall;
+    const prevSimKey = JSON.stringify(conn.simAccounts ?? []);
     conn.lastSeenAt = new Date();
     const battery = typeof payload.batteryLevel === 'number' ? payload.batteryLevel : conn.batteryLevel;
     const networkType = typeof payload.networkType === 'string' ? payload.networkType : conn.networkType;
     conn.batteryLevel = battery ?? null;
     conn.networkType = networkType ?? null;
+    if (typeof payload.telecomInCall === 'boolean') {
+      conn.isInCall = payload.telecomInCall;
+    }
+    if (Array.isArray(payload.simAccounts)) {
+      conn.simAccounts = (payload.simAccounts as Array<Record<string, unknown>>)
+        .filter((s) => typeof s?.slot === 'number')
+        .map((s) => ({
+          slot: Number(s.slot),
+          label: typeof s.label === 'string' ? s.label : `SIM ${Number(s.slot) + 1}`,
+          ...(typeof s.carrier === 'string' ? { carrier: s.carrier } : {}),
+        }));
+    }
 
     await prisma.device
       .update({
@@ -327,7 +387,8 @@ async function handleDeviceMessage(conn: ConnectedDeviceSocket, raw: string) {
       .catch(() => {});
 
     sendJson(conn.socket, { type: 'HEARTBEAT_ACK', timestamp: conn.lastSeenAt.toISOString() });
-    if (prevBattery !== conn.batteryLevel || prevNetwork !== conn.networkType) {
+    const simChanged = prevSimKey !== JSON.stringify(conn.simAccounts ?? []);
+    if (prevBattery !== conn.batteryLevel || prevNetwork !== conn.networkType || prevInCall !== conn.isInCall || simChanged) {
       broadcastToUserClients(conn.userId, {
         type: 'DEVICE_STATUS',
         payload: {
@@ -336,6 +397,8 @@ async function handleDeviceMessage(conn: ConnectedDeviceSocket, raw: string) {
           status: DeviceStatus.CONNECTED,
           batteryLevel: conn.batteryLevel,
           networkType: conn.networkType,
+          isInCall: conn.isInCall ?? false,
+          simAccounts: conn.simAccounts ?? [],
           lastSeenAt: conn.lastSeenAt.toISOString(),
         },
       });
@@ -421,6 +484,7 @@ async function handleDeviceMessage(conn: ConnectedDeviceSocket, raw: string) {
       data: {
         state: mapped,
         dataSource: CallDataSource.TELEPHONY_CALLBACK,
+        ...(mapped === CallState.FAILED ? { endedAt: new Date() } : {}),
       },
     });
 
@@ -436,6 +500,14 @@ async function handleDeviceMessage(conn: ConnectedDeviceSocket, raw: string) {
         timestamp: new Date().toISOString(),
       },
     });
+
+    if (mapped === CallState.FAILED) {
+      conn.isInCall = false;
+      notifyAutoDialerCallEnded({
+        callLogId: callRequestId,
+        state: CallState.FAILED,
+      });
+    }
     return;
   }
 
@@ -444,14 +516,22 @@ async function handleDeviceMessage(conn: ConnectedDeviceSocket, raw: string) {
     const mapped = mapIncomingCallState(typeof payload.state === 'string' ? payload.state : '');
     if (!callRequestId || !mapped) return;
 
-    const endedAt =
-      mapped === CallState.COMPLETED || mapped === CallState.FAILED || mapped === CallState.REJECTED
-        ? new Date()
-        : undefined;
+    const isTerminal =
+      mapped === CallState.COMPLETED ||
+      mapped === CallState.MISSED ||
+      mapped === CallState.FAILED ||
+      mapped === CallState.REJECTED;
+    const endedAt = isTerminal ? new Date() : undefined;
     const durationSeconds =
       typeof payload.durationSeconds === 'number' && payload.durationSeconds >= 0
         ? Math.round(payload.durationSeconds)
         : undefined;
+
+    if (mapped === CallState.RINGING || mapped === CallState.ANSWERED) {
+      conn.isInCall = true;
+    } else if (isTerminal) {
+      conn.isInCall = false;
+    }
 
     await prisma.callLog.updateMany({
       where: { id: callRequestId, dataSource: { not: CallDataSource.ANDROID_CALL_LOG } },
@@ -474,6 +554,14 @@ async function handleDeviceMessage(conn: ConnectedDeviceSocket, raw: string) {
         timestamp: payload.timestamp ?? new Date().toISOString(),
       },
     });
+
+    if (isTerminal) {
+      notifyAutoDialerCallEnded({
+        callLogId: callRequestId,
+        state: mapped,
+        durationSeconds,
+      });
+    }
     return;
   }
 
@@ -544,6 +632,7 @@ async function handleDeviceMessage(conn: ConnectedDeviceSocket, raw: string) {
     }
 
     if (syncedCallLog) {
+      conn.isInCall = false;
       broadcastToUserClients(conn.userId, {
         type: 'CALL_LOG_SYNCED',
         payload: {
@@ -557,6 +646,20 @@ async function handleDeviceMessage(conn: ConnectedDeviceSocket, raw: string) {
           endedAt: syncedCallLog.endedAt,
         },
       });
+
+      const terminalStates = new Set<CallState>([
+        CallState.COMPLETED,
+        CallState.MISSED,
+        CallState.REJECTED,
+        CallState.FAILED,
+      ]);
+      if (terminalStates.has(syncedCallLog.state)) {
+        notifyAutoDialerCallEnded({
+          callLogId: syncedCallLog.id,
+          state: syncedCallLog.state,
+          durationSeconds: syncedCallLog.durationSeconds,
+        });
+      }
     }
   }
 }
@@ -589,6 +692,8 @@ export function attachWebSocketHub(server: HttpServer) {
               status: DeviceStatus.CONNECTED,
               batteryLevel: activeDevice.batteryLevel,
               networkType: activeDevice.networkType,
+              isInCall: activeDevice.isInCall ?? false,
+              simAccounts: activeDevice.simAccounts ?? [],
               lastSeenAt: activeDevice.lastSeenAt.toISOString(),
             }
           : null,
@@ -731,6 +836,8 @@ export function attachWebSocketHub(server: HttpServer) {
               lastSeenAt: closedAt.toISOString(),
             },
           });
+
+          notifyAutoDialerDeviceDisconnected(deviceInfo.userId);
         }, DISCONNECT_GRACE_MS);
         timer.unref();
         disconnectTimersByDeviceId.set(deviceInfo.id, {

@@ -13,6 +13,7 @@ import { env } from '../config/env';
 import {
   broadcastToUserClients,
   disconnectDeviceSocket,
+  getDeviceLiveMetadata,
   hashDeviceToken,
   isDeviceLive,
 } from '../services/wsHub';
@@ -220,11 +221,16 @@ devicesRouter.get('/', async (req: Request, res: Response, next: NextFunction) =
       },
     });
 
-    const enriched = devices.map((d) => ({
-      ...d,
-      isConnected: isDeviceLive(d.id),
-      status: isDeviceLive(d.id) ? DeviceStatus.CONNECTED : DeviceStatus.DISCONNECTED,
-    }));
+    const enriched = devices.map((d) => {
+      const liveMeta = getDeviceLiveMetadata(d.id);
+      return {
+        ...d,
+        isConnected: isDeviceLive(d.id),
+        isInCall: liveMeta.isInCall,
+        simAccounts: liveMeta.simAccounts,
+        status: isDeviceLive(d.id) ? DeviceStatus.CONNECTED : DeviceStatus.DISCONNECTED,
+      };
+    });
 
     res.json({
       success: true,

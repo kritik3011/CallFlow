@@ -2,6 +2,12 @@ import React, { createContext, useCallback, useContext, useEffect, useRef, useSt
 import { API_BASE_URL, api, getApiErrorMessage, getStoredTokens } from '../api/client';
 import { useAuth } from './AuthContext';
 
+export interface SimAccountInfo {
+  slot: number;
+  label: string;
+  carrier?: string;
+}
+
 export interface PairedDeviceInfo {
   id: string;
   deviceName: string;
@@ -9,6 +15,8 @@ export interface PairedDeviceInfo {
   androidVersion?: string | null;
   status: 'PAIRED' | 'CONNECTED' | 'DISCONNECTED' | 'REVOKED';
   isConnected: boolean;
+  isInCall?: boolean;
+  simAccounts?: SimAccountInfo[];
   lastSeenAt?: string | null;
   batteryLevel?: number | null;
   networkType?: string | null;
@@ -182,6 +190,8 @@ export function PhoneProvider({ children }: { children: React.ReactNode }) {
               deviceId: string;
               deviceName?: string;
               status: PairedDeviceInfo['status'];
+              isInCall?: boolean;
+              simAccounts?: SimAccountInfo[];
               batteryLevel?: number | null;
               networkType?: string | null;
               lastSeenAt?: string;
@@ -229,6 +239,8 @@ export function PhoneProvider({ children }: { children: React.ReactNode }) {
                       ...d,
                       status: p.status,
                       isConnected: isNowConnected,
+                      isInCall: p.isInCall !== undefined ? Boolean(p.isInCall) : d.isInCall,
+                      simAccounts: Array.isArray(p.simAccounts) ? p.simAccounts : d.simAccounts,
                       batteryLevel: p.batteryLevel !== undefined ? p.batteryLevel : d.batteryLevel,
                       networkType: p.networkType !== undefined ? p.networkType : d.networkType,
                       lastSeenAt: p.lastSeenAt ?? d.lastSeenAt,
@@ -236,6 +248,8 @@ export function PhoneProvider({ children }: { children: React.ReactNode }) {
                   : d
               );
             });
+          } else if (msg.type === 'AUTO_DIALER_STATE' && msg.payload) {
+            window.dispatchEvent(new CustomEvent('callflow:autodialer-updated', { detail: msg.payload }));
           } else if (msg.type === 'CALL_STARTED' || msg.type === 'DASHBOARD_RESET') {
             window.dispatchEvent(new CustomEvent('callflow:call-updated'));
           } else if (msg.type === 'CALL_STATE_UPDATE' && msg.payload?.callRequestId) {

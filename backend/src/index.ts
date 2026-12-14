@@ -19,6 +19,7 @@ import { analyticsRouter } from './routes/analytics.routes';
 import { teamRouter } from './routes/team.routes';
 import { settingsRouter } from './routes/settings.routes';
 import { recordingsRouter } from './routes/recordings.routes';
+import { autoDialerRouter } from './routes/autodialer.routes';
 import { ensureSeedData } from './db/seed';
 import { attachWebSocketHub } from './services/wsHub';
 import { purgeExpiredRecordings } from './services/recordingPolicy.service';
@@ -95,6 +96,7 @@ export function createApp(dbMode: 'external' | 'embedded' = 'external') {
   app.use('/api/team', teamRouter);
   app.use('/api/settings', settingsRouter);
   app.use('/api/recordings', recordingsRouter);
+  app.use('/api/autodialer', autoDialerRouter);
 
   const frontendDist = path.resolve(__dirname, '../../frontend/dist');
   if (env.NODE_ENV === 'production' && fs.existsSync(path.join(frontendDist, 'index.html'))) {

@@ -334,6 +334,7 @@ class CallFlowService : Service() {
             val phoneNumber = payload.optString("phoneNumber")
             val displayPhone = payload.optString("displayPhone", phoneNumber)
             val course = payload.optString("courseInterest", "")
+            val simSlot = if (payload.has("simSlot") && !payload.isNull("simSlot")) payload.optInt("simSlot", -1).takeIf { it >= 0 } else null
 
             if (phoneNumber.isBlank()) return
 
@@ -352,12 +353,24 @@ class CallFlowService : Service() {
                 return
             }
 
+            if (shouldDirectAutoCall(this) && TelecomCallHelper.isDeviceInCall(this)) {
+                sendWsEvent(
+                    "CALL_ACK",
+                    JSONObject().apply {
+                        put("callRequestId", callRequestId)
+                        put("status", "FAILED")
+                        put("reason", "BUSY_IN_CALL")
+                    }
+                )
+                return
+            }
+
             activeCallRequestId = callRequestId
             activeCallPhone = phoneNumber
             activeCallDispatchedAtMs = System.currentTimeMillis()
             sawOffhook = false
 
-            // Launch native Android auto-call (ACTION_CALL) when permitted, else pre-filled dialer (ACTION_DIAL)
+            // Launch native SIM call via TelecomManager.placeCall when permitted, else fallback to ACTION_CALL / ACTION_DIAL
             val useDirectCall = shouldDirectAutoCall(this)
             val dispatchIntent = buildDialIntent(phoneNumber, useDirectCall = useDirectCall, newTask = true)
             val notifDialIntent = buildDialIntent(phoneNumber, useDirectCall = false, newTask = true)
@@ -375,16 +388,28 @@ class CallFlowService : Service() {
             )
             val canBgLaunch = Settings.canDrawOverlays(this) || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q
 
+            var ackStatus = if (isMainForeground || canBgLaunch) "DIALER_OPENED" else "RECEIVED_BY_PHONE"
             mainHandler.postAtFrontOfQueue {
-                val fgActivity = activeMainActivity?.get()
-                if (isMainForeground && fgActivity != null && !fgActivity.isFinishing) {
-                    fgActivity.autoOpenDialerIfFresh(phoneNumber, callRequestId)
+                val telecomResult = TelecomCallHelper.placeSimCall(
+                    context = this,
+                    phoneNumber = phoneNumber,
+                    simSlot = simSlot,
+                    useDirectCall = useDirectCall,
+                    newTask = true
+                )
+                if (telecomResult.started) {
+                    markAutoDialed(this, callRequestId)
                 } else {
-                    val launched = launchDialOrAutoCall(this, phoneNumber, newTask = true, callRequestId = if (canBgLaunch) callRequestId else null)
-                    if (!launched) {
+                    val fgActivity = activeMainActivity?.get()
+                    if (isMainForeground && fgActivity != null && !fgActivity.isFinishing) {
+                        fgActivity.autoOpenDialerIfFresh(phoneNumber, callRequestId)
+                    } else {
                         runCatching { autoPendingIntent.send() }
                     }
                 }
+            }
+            if (useDirectCall && hasCallPhonePermission(this)) {
+                ackStatus = "DIALER_OPENED"
             }
 
             // Persist latest dispatched lead for MainActivity UI display and auto-dialer
@@ -393,6 +418,7 @@ class CallFlowService : Service() {
                 .putString("lastPhone", displayPhone)
                 .putString("lastDialPhone", phoneNumber)
                 .putString("lastCallRequestId", callRequestId)
+                .putInt("lastSimSlot", simSlot ?: -1)
                 .putLong("lastDispatchAtMs", System.currentTimeMillis())
                 .apply()
 
@@ -403,7 +429,7 @@ class CallFlowService : Service() {
                 "CALL_ACK",
                 JSONObject().apply {
                     put("callRequestId", callRequestId)
-                    put("status", if (isMainForeground || canBgLaunch) "DIALER_OPENED" else "RECEIVED_BY_PHONE")
+                    put("status", ackStatus)
                 }
             )
         }
@@ -687,6 +713,8 @@ class CallFlowService : Service() {
             JSONObject().apply {
                 if (battery != null && battery in 0..100) put("batteryLevel", battery)
                 put("networkType", networkType)
+                put("telecomInCall", TelecomCallHelper.isDeviceInCall(this@CallFlowService))
+                put("simAccounts", TelecomCallHelper.getSimAccountsJson(this@CallFlowService))
                 put(
                     "permissions",
                     JSONObject().apply {
@@ -853,26 +881,20 @@ class CallFlowService : Service() {
             context: Context,
             phoneNumber: String,
             newTask: Boolean = true,
-            callRequestId: String? = null
+            callRequestId: String? = null,
+            simSlot: Int? = null
         ): Boolean {
-            val useDirect = shouldDirectAutoCall(context)
-            val directAttempt = runCatching {
-                if (callRequestId != null) {
-                    markAutoDialed(context, callRequestId)
-                }
-                context.startActivity(buildDialIntent(phoneNumber, useDirectCall = useDirect, newTask = newTask))
-                true
-            }.getOrDefault(false)
-
-            if (directAttempt) return true
-
-            if (useDirect) {
-                return runCatching {
-                    context.startActivity(buildDialIntent(phoneNumber, useDirectCall = false, newTask = newTask))
-                    true
-                }.getOrDefault(false)
+            val res = TelecomCallHelper.placeSimCall(
+                context = context,
+                phoneNumber = phoneNumber,
+                simSlot = simSlot,
+                useDirectCall = shouldDirectAutoCall(context),
+                newTask = newTask
+            )
+            if (res.started && callRequestId != null) {
+                markAutoDialed(context, callRequestId)
             }
-            return false
+            return res.started
         }
 
         fun markAutoDialed(context: Context, callRequestId: String?) {
