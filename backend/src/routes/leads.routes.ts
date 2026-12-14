@@ -7,6 +7,8 @@ import { AppError } from '../middleware/errorHandler';
 import { normalizeIndianPhone } from '../services/phone.service';
 import { broadcastToUserClients } from '../services/wsHub';
 import { generateLeadsUpdatesExport } from '../services/leadExport.service';
+import { getRecordingPolicy } from '../services/recordingPolicy.service';
+import { recordingInclude, serializeRecording } from '../services/recordings.service';
 
 export const leadsRouter = Router();
 leadsRouter.use(requireAuth);
@@ -475,6 +477,36 @@ leadsRouter.delete(
     }
   }
 );
+
+leadsRouter.get('/:leadId/recordings', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const leadId = String(req.params.leadId);
+    const lead = await prisma.lead.findUnique({
+      where: { id: leadId },
+      select: { id: true, assignedToId: true },
+    });
+    if (!lead) {
+      throw new AppError('Lead not found', 404, 'LEAD_NOT_FOUND');
+    }
+    assertCanAccessLead(req.user, lead.assignedToId);
+
+    const [recordings, policy] = await Promise.all([
+      prisma.callRecording.findMany({
+        where: { leadId, deletedAt: null },
+        orderBy: { createdAt: 'asc' },
+        include: recordingInclude,
+      }),
+      getRecordingPolicy(),
+    ]);
+
+    res.json({
+      success: true,
+      data: recordings.map((r) => serializeRecording(r, req.user!, policy)),
+    });
+  } catch (err) {
+    next(err);
+  }
+});
 
 leadsRouter.get('/:id', async (req: Request, res: Response, next: NextFunction) => {
   try {

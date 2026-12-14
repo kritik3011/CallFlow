@@ -13,6 +13,7 @@ import { ImportExcelPage } from './pages/ImportExcelPage';
 import { ImportHistoryPage } from './pages/ImportHistoryPage';
 import { CallingPage } from './pages/CallingPage';
 import { CallHistoryPage } from './pages/CallHistoryPage';
+import { CallRecordingsPage } from './pages/CallRecordingsPage';
 import { FollowUpsPage } from './pages/FollowUpsPage';
 import { AnalyticsPage } from './pages/AnalyticsPage';
 import { TeamPage } from './pages/TeamPage';
@@ -52,6 +53,7 @@ function AppRoutes() {
         <Route path="import-history" element={<ImportHistoryPage />} />
         <Route path="calling" element={<CallingPage />} />
         <Route path="call-history" element={<CallHistoryPage />} />
+        <Route path="recordings" element={<CallRecordingsPage />} />
         <Route path="follow-ups" element={<FollowUpsPage />} />
         <Route path="analytics" element={<AnalyticsPage />} />
         <Route path="team" element={<TeamPage />} />

@@ -12,6 +12,7 @@ import {
 import { requireAuth } from '../middleware/auth';
 import { prisma } from '../db/prisma';
 import { csvEscape, generateLeadsUpdatesExport } from '../services/leadExport.service';
+import { buildRecordingWhere, computeRecordingAnalytics } from '../services/recordings.service';
 
 export const analyticsRouter = Router();
 analyticsRouter.use(requireAuth);
@@ -80,7 +81,7 @@ analyticsRouter.get('/overview', async (req: Request, res: Response, next: NextF
       ...(dateRange ? { completedAt: dateRange } : {}),
     };
 
-    const [calls, leads, completedFollowUps, allUsers, recentCalls] = await Promise.all([
+    const [calls, leads, completedFollowUps, allUsers, recentCalls, recordingStats] = await Promise.all([
       prisma.callLog.findMany({
         where: callWhere,
         select: {
@@ -142,6 +143,7 @@ analyticsRouter.get('/overview', async (req: Request, res: Response, next: NextF
           user: { select: { id: true, name: true, email: true, role: true } },
         },
       }),
+      computeRecordingAnalytics(buildRecordingWhere(req.user!, req.query as Record<string, unknown>)),
     ]);
 
     const totalCalls = calls.length;
@@ -384,6 +386,7 @@ analyticsRouter.get('/overview', async (req: Request, res: Response, next: NextF
         recentCalls,
         byCourse: Array.from(courseStatsMap.values()).sort((a, b) => b.totalCalls - a.totalCalls),
         bySource: Array.from(sourceStatsMap.values()).sort((a, b) => b.totalCalls - a.totalCalls),
+        recordingStats,
       },
     });
   } catch (err) {
@@ -439,9 +442,24 @@ analyticsRouter.get('/export', async (req: Request, res: Response, next: NextFun
         include: {
           lead: { select: { name: true } },
           user: { select: { name: true, email: true } },
+          recording: { select: { recordingStatus: true, duration: true, deletedAt: true } },
         },
       });
-      headers = ['Date', 'Lead Name', 'Phone', 'Direction', 'State', 'Duration (s)', 'Outcome', 'Data Source', 'Salesperson', 'Salesperson Email', 'Notes'];
+      headers = [
+        'Date',
+        'Lead Name',
+        'Phone',
+        'Direction',
+        'State',
+        'Duration (s)',
+        'Outcome',
+        'Data Source',
+        'Recording Status',
+        'Recording Duration (s)',
+        'Salesperson',
+        'Salesperson Email',
+        'Notes',
+      ];
       rows = calls.map((c) => [
         c.startedAt.toISOString(),
         c.lead?.name ?? 'Unlinked',
@@ -451,6 +469,8 @@ analyticsRouter.get('/export', async (req: Request, res: Response, next: NextFun
         c.durationSeconds,
         c.outcome ?? '',
         c.dataSource,
+        c.recording && !c.recording.deletedAt ? c.recording.recordingStatus : 'NONE',
+        c.recording && !c.recording.deletedAt ? c.recording.duration : 0,
         c.user?.name ?? '',
         c.user?.email ?? '',
         c.notes ?? '',
@@ -514,6 +534,17 @@ analyticsRouter.get('/export', async (req: Request, res: Response, next: NextFun
     for (const r of rows) {
       sheet.addRow(r);
     }
+
+    const recAnalytics = await computeRecordingAnalytics(
+      buildRecordingWhere(req.user!, req.query as Record<string, unknown>)
+    );
+    const recSheet = wb.addWorksheet('Recording Analytics');
+    recSheet.addRow(['Salesperson', 'Email', 'Total Attempts', 'Recorded Calls', 'Failed', 'Success Rate (%)', 'Recording Duration (s)']);
+    recSheet.getRow(1).font = { bold: true };
+    for (const s of recAnalytics.bySalesperson) {
+      recSheet.addRow([s.name, s.email, s.total, s.completed, s.failed, s.successRatePercent, s.durationSeconds]);
+    }
+
     const buf = Buffer.from(await wb.xlsx.writeBuffer());
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     res.setHeader('Content-Disposition', `attachment; filename="callflow-${type}-report.xlsx"`);

@@ -121,6 +121,7 @@ const pairDeviceSchema = z.object({
   manufacturer: z.string().max(80).optional(),
   androidVersion: z.string().max(40).optional(),
   permissions: z.record(z.boolean()).optional(),
+  recordingCapability: z.record(z.any()).optional(),
 });
 
 devicesRouter.post('/pair', async (req: Request, res: Response, next: NextFunction) => {
@@ -159,6 +160,7 @@ devicesRouter.post('/pair', async (req: Request, res: Response, next: NextFuncti
         isActive: true,
         lastSeenAt: new Date(),
         permissionsJson: body.permissions ?? undefined,
+        recordingCapabilityJson: body.recordingCapability ?? undefined,
       },
     });
 
@@ -213,6 +215,7 @@ devicesRouter.get('/', async (req: Request, res: Response, next: NextFunction) =
         batteryLevel: true,
         networkType: true,
         permissionsJson: true,
+        recordingCapabilityJson: true,
         createdAt: true,
       },
     });

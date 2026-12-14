@@ -12,6 +12,13 @@ import {
 import { api, getApiErrorMessage } from '../api/client';
 import { usePhone } from '../context/PhoneContext';
 import { useAuth } from '../context/AuthContext';
+import { RecordingPlayer } from './RecordingPlayer';
+import {
+  CallRecordingItem,
+  RECORDING_STATUS_BADGE,
+  formatAudioClock,
+  formatFileSize,
+} from '../utils/recordingHelpers';
 
 interface LeadDetailDrawerProps {
   leadId: string | null;
@@ -34,11 +41,12 @@ export function LeadDetailDrawer({ leadId, onClose, onUpdated }: LeadDetailDrawe
   const { startCall, connectedDevice, openPairModal } = usePhone();
 
   const [lead, setLead] = useState<any>(null);
+  const [recordings, setRecordings] = useState<CallRecordingItem[]>([]);
   const [catalogs, setCatalogs] = useState<Catalogs | null>(null);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
-  const [activeTab, setActiveTab] = useState<'TIMELINE' | 'CALLS' | 'FOLLOWUPS'>('TIMELINE');
+  const [activeTab, setActiveTab] = useState<'TIMELINE' | 'CALLS' | 'RECORDINGS' | 'FOLLOWUPS'>('TIMELINE');
 
   const [notes, setNotes] = useState('');
   const [status, setStatus] = useState('NEW');
@@ -52,13 +60,15 @@ export function LeadDetailDrawer({ leadId, onClose, onUpdated }: LeadDetailDrawe
     setLoading(true);
     setError('');
     try {
-      const [leadRes, catRes] = await Promise.all([
+      const [leadRes, catRes, recRes] = await Promise.all([
         api.get(`/leads/${leadId}`),
         api.get('/leads/catalogs'),
+        api.get(`/leads/${leadId}/recordings`).catch(() => ({ data: { data: [] } })),
       ]);
       const l = leadRes.data.data;
       setLead(l);
       setCatalogs(catRes.data.data);
+      setRecordings(recRes.data.data ?? []);
       setNotes(l.notes ?? '');
       setStatus(l.status);
       setStageId(l.pipelineStageId ?? '');
@@ -80,7 +90,11 @@ export function LeadDetailDrawer({ leadId, onClose, onUpdated }: LeadDetailDrawe
       if (leadId) loadData();
     };
     window.addEventListener('callflow:call-updated', handler);
-    return () => window.removeEventListener('callflow:call-updated', handler);
+    window.addEventListener('callflow:recording-updated', handler);
+    return () => {
+      window.removeEventListener('callflow:call-updated', handler);
+      window.removeEventListener('callflow:recording-updated', handler);
+    };
   }, [leadId]);
 
   if (!leadId) return null;
@@ -324,8 +338,8 @@ export function LeadDetailDrawer({ leadId, onClose, onUpdated }: LeadDetailDrawe
 
             {/* Tabs */}
             <div>
-              <div className="flex gap-2 border-b border-slate-200 dark:border-slate-800 mb-4">
-                {(['TIMELINE', 'CALLS', 'FOLLOWUPS'] as const).map((tab) => (
+              <div className="flex flex-wrap gap-2 border-b border-slate-200 dark:border-slate-800 mb-4">
+                {(['TIMELINE', 'CALLS', 'RECORDINGS', 'FOLLOWUPS'] as const).map((tab) => (
                   <button
                     key={tab}
                     onClick={() => setActiveTab(tab)}
@@ -339,7 +353,9 @@ export function LeadDetailDrawer({ leadId, onClose, onUpdated }: LeadDetailDrawe
                       ? `Activity (${lead.activities?.length ?? 0})`
                       : tab === 'CALLS'
                         ? `Call Logs (${lead.callLogs?.length ?? 0})`
-                        : `Follow-ups (${lead.followUps?.length ?? 0})`}
+                        : tab === 'RECORDINGS'
+                          ? `Call Recordings (${recordings.length})`
+                          : `Follow-ups (${lead.followUps?.length ?? 0})`}
                   </button>
                 ))}
               </div>
@@ -393,6 +409,93 @@ export function LeadDetailDrawer({ leadId, onClose, onUpdated }: LeadDetailDrawe
                         {c.notes && <p className="text-xs text-slate-600 dark:text-slate-300">{c.notes}</p>}
                       </div>
                     ))
+                  )}
+                </div>
+              )}
+
+              {activeTab === 'RECORDINGS' && (
+                <div className="space-y-4">
+                  {recordings.length === 0 ? (
+                    <div className="text-xs text-slate-500 py-4">
+                      No call recordings saved for this lead yet.
+                    </div>
+                  ) : (
+                    recordings.map((rec) => {
+                      const disp = rec.callLog.disposition;
+                      const nextFollowUp = disp?.followUpScheduledAt || lead.nextFollowUpAt;
+                      return (
+                        <div
+                          key={rec.id}
+                          className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 space-y-3"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                            <div className="flex items-center gap-2">
+                              <span
+                                className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                  RECORDING_STATUS_BADGE[rec.recordingStatus]
+                                }`}
+                              >
+                                {rec.recordingStatus}
+                              </span>
+                              <span className="font-semibold">{rec.callLog.direction}</span>
+                              {rec.salesperson?.name && (
+                                <span className="text-slate-500">by {rec.salesperson.name}</span>
+                              )}
+                            </div>
+                            <div className="text-[11px] text-slate-400 flex items-center gap-2">
+                              <span>{formatAudioClock(rec.duration)}</span>
+                              <span>·</span>
+                              <span>{formatFileSize(rec.fileSize)}</span>
+                              <span>·</span>
+                              <span>{new Date(rec.createdAt).toLocaleString()}</span>
+                            </div>
+                          </div>
+
+                          {rec.isPlayable ? (
+                            <RecordingPlayer
+                              recordingId={rec.id}
+                              streamToken={rec.streamToken}
+                              expectedDuration={rec.duration}
+                              fileName={rec.fileName}
+                              canDownload={rec.canDownload}
+                              compact
+                            />
+                          ) : (
+                            rec.capabilityNote && (
+                              <div className="text-xs text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-500/10 px-3 py-2 rounded-lg">
+                                {rec.capabilityNote}
+                              </div>
+                            )
+                          )}
+
+                          {/* Linked Call Disposition & Follow-up Context */}
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1 text-xs">
+                            <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-800/50">
+                              <div className="text-[10px] uppercase font-bold text-slate-400">Call Disposition</div>
+                              <div className="font-semibold mt-0.5">
+                                {disp ? disp.outcome.replace(/_/g, ' ') : rec.callLog.outcome || 'Pending disposition'}
+                              </div>
+                              {(disp?.notes || rec.callLog.notes) && (
+                                <p className="text-[11px] text-slate-600 dark:text-slate-300 mt-0.5">
+                                  {disp?.notes || rec.callLog.notes}
+                                </p>
+                              )}
+                            </div>
+                            <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-800/50">
+                              <div className="text-[10px] uppercase font-bold text-slate-400">Follow-up Info</div>
+                              <div className="font-medium mt-0.5">
+                                {nextFollowUp
+                                  ? `Scheduled: ${new Date(nextFollowUp).toLocaleString()}`
+                                  : 'No follow-up scheduled'}
+                              </div>
+                              <div className="text-[11px] text-slate-500 mt-0.5">
+                                Consent: {rec.consentObtained ? `Verified (${rec.consentMethod || 'Yes'})` : 'Not recorded'}
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })
                   )}
                 </div>
               )}

@@ -3,9 +3,11 @@ import {
   CheckCircle2,
   Database,
   Download,
+  FileAudio,
   Plus,
   QrCode,
   Save,
+  Shield,
   Smartphone,
   Trash2,
   Upload,
@@ -45,18 +47,29 @@ export function SettingsPage() {
     requireDispositionNotes: false,
   });
 
+  const [recordingPolicy, setRecordingPolicy] = useState({
+    autoRecordEnabled: true,
+    requireParticipantConsent: true,
+    retentionDays: 90,
+    allowManagerDownload: true,
+    allowSalespersonDownload: false,
+  });
+  const [savingPolicy, setSavingPolicy] = useState(false);
+
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
   const [savingPrefs, setSavingPrefs] = useState(false);
 
   const loadSettings = async () => {
     try {
-      const [stagesRes, appRes] = await Promise.all([
+      const [stagesRes, appRes, recPolicyRes] = await Promise.all([
         api.get('/settings/pipeline-stages'),
         api.get('/settings/app'),
+        api.get('/settings/recording-policy').catch(() => ({ data: { data: null } })),
       ]);
       setStages(stagesRes.data.data ?? []);
       if (appRes.data.data) setPrefs(appRes.data.data);
+      if (recPolicyRes.data.data) setRecordingPolicy(recPolicyRes.data.data);
     } catch (err) {
       setError(getApiErrorMessage(err, 'Failed to load settings'));
     }
@@ -78,6 +91,33 @@ export function SettingsPage() {
       setError(getApiErrorMessage(err, 'Unable to save preferences'));
     } finally {
       setSavingPrefs(false);
+    }
+  };
+
+  const handleSaveRecordingPolicy = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingPolicy(true);
+    setError('');
+    setMessage('');
+    try {
+      const res = await api.put('/settings/recording-policy', recordingPolicy);
+      if (res.data.data) setRecordingPolicy(res.data.data);
+      setMessage('Call recording privacy and retention policy updated.');
+    } catch (err) {
+      setError(getApiErrorMessage(err, 'Unable to update recording policy'));
+    } finally {
+      setSavingPolicy(false);
+    }
+  };
+
+  const handlePurgeExpired = async () => {
+    setError('');
+    setMessage('');
+    try {
+      const res = await api.post('/settings/recording-retention/purge');
+      setMessage(`Retention sweep completed: ${res.data.data?.purgedCount ?? 0} expired recording(s) removed.`);
+    } catch (err) {
+      setError(getApiErrorMessage(err, 'Unable to run retention purge'));
     }
   };
 
@@ -300,6 +340,109 @@ export function SettingsPage() {
           </form>
         )}
       </div>
+
+      {/* Call Recording Policy & Retention */}
+      <form
+        onSubmit={handleSaveRecordingPolicy}
+        className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-4"
+      >
+        <div className="flex items-center gap-3">
+          <FileAudio className="w-5 h-5 text-brand-600" />
+          <div>
+            <h3 className="font-bold text-base">Call Recording Policy &amp; Retention</h3>
+            <p className="text-xs text-slate-500">
+              Configure consent enforcement, encrypted retention window, and role download permissions. Only Admins can delete recordings.
+            </p>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 text-xs">
+          <label className="flex items-center gap-2.5 p-3 rounded-xl border border-slate-200 dark:border-slate-800 cursor-pointer">
+            <input
+              type="checkbox"
+              disabled={!canEditSettings}
+              checked={recordingPolicy.autoRecordEnabled}
+              onChange={(e) => setRecordingPolicy({ ...recordingPolicy, autoRecordEnabled: e.target.checked })}
+            />
+            <span className="font-medium">Enable Call Recording Sync When Supported</span>
+          </label>
+
+          <label className="flex items-center gap-2.5 p-3 rounded-xl border border-slate-200 dark:border-slate-800 cursor-pointer">
+            <input
+              type="checkbox"
+              disabled={!canEditSettings}
+              checked={recordingPolicy.requireParticipantConsent}
+              onChange={(e) =>
+                setRecordingPolicy({ ...recordingPolicy, requireParticipantConsent: e.target.checked })
+              }
+            />
+            <span className="font-medium">Require Participant Consent Before Saving</span>
+          </label>
+
+          <div className="p-3 rounded-xl border border-slate-200 dark:border-slate-800">
+            <label className="block font-semibold mb-1">Retention Period (Days)</label>
+            <input
+              type="number"
+              min={1}
+              max={3650}
+              disabled={!canEditSettings}
+              value={recordingPolicy.retentionDays}
+              onChange={(e) =>
+                setRecordingPolicy({ ...recordingPolicy, retentionDays: Number(e.target.value) || 90 })
+              }
+              className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+            />
+          </div>
+
+          <label className="flex items-center gap-2.5 p-3 rounded-xl border border-slate-200 dark:border-slate-800 cursor-pointer">
+            <input
+              type="checkbox"
+              disabled={!canEditSettings}
+              checked={recordingPolicy.allowManagerDownload}
+              onChange={(e) => setRecordingPolicy({ ...recordingPolicy, allowManagerDownload: e.target.checked })}
+            />
+            <span className="font-medium">Allow Manager Download</span>
+          </label>
+
+          <label className="flex items-center gap-2.5 p-3 rounded-xl border border-slate-200 dark:border-slate-800 cursor-pointer">
+            <input
+              type="checkbox"
+              disabled={!canEditSettings}
+              checked={recordingPolicy.allowSalespersonDownload}
+              onChange={(e) =>
+                setRecordingPolicy({ ...recordingPolicy, allowSalespersonDownload: e.target.checked })
+              }
+            />
+            <span className="font-medium">Allow Salesperson Download</span>
+          </label>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+          {isAdmin ? (
+            <button
+              type="button"
+              onClick={handlePurgeExpired}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-amber-300 dark:border-amber-500/40 text-amber-700 dark:text-amber-300 text-xs font-semibold hover:bg-amber-50 dark:hover:bg-amber-500/10"
+            >
+              <Shield className="w-3.5 h-3.5" />
+              <span>Run Retention Cleanup Now</span>
+            </button>
+          ) : (
+            <span />
+          )}
+
+          {canEditSettings && (
+            <button
+              type="submit"
+              disabled={savingPolicy}
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-brand-600 hover:bg-brand-700 text-white text-xs font-semibold"
+            >
+              <Save className="w-3.5 h-3.5" />
+              <span>{savingPolicy ? 'Saving Policy...' : 'Save Recording Policy'}</span>
+            </button>
+          )}
+        </div>
+      </form>
 
       {/* Database Backup & Restore */}
       {isAdmin && (

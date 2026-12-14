@@ -18,8 +18,10 @@ import { followUpsRouter } from './routes/followups.routes';
 import { analyticsRouter } from './routes/analytics.routes';
 import { teamRouter } from './routes/team.routes';
 import { settingsRouter } from './routes/settings.routes';
+import { recordingsRouter } from './routes/recordings.routes';
 import { ensureSeedData } from './db/seed';
 import { attachWebSocketHub } from './services/wsHub';
+import { purgeExpiredRecordings } from './services/recordingPolicy.service';
 
 export function createApp(dbMode: 'external' | 'embedded' = 'external') {
   const app = express();
@@ -91,6 +93,7 @@ export function createApp(dbMode: 'external' | 'embedded' = 'external') {
   app.use('/api/analytics', analyticsRouter);
   app.use('/api/team', teamRouter);
   app.use('/api/settings', settingsRouter);
+  app.use('/api/recordings', recordingsRouter);
 
   const frontendDist = path.resolve(__dirname, '../../frontend/dist');
   if (env.NODE_ENV === 'production' && fs.existsSync(path.join(frontendDist, 'index.html'))) {
@@ -114,6 +117,13 @@ async function bootstrap() {
   server.requestTimeout = 300000;
   server.headersTimeout = 60000;
   attachWebSocketHub(server);
+
+  const retentionTimer = setInterval(() => {
+    purgeExpiredRecordings().catch((err) => {
+      console.error('[CallFlow Retention] Cleanup failed:', err);
+    });
+  }, 6 * 60 * 60 * 1000);
+  retentionTimer.unref();
 
   server.listen(env.PORT, '0.0.0.0', () => {
     console.log(`[CallFlow Backend] Running on http://localhost:${env.PORT} (PostgreSQL mode: ${mode})`);

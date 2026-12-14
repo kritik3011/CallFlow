@@ -26,6 +26,8 @@ const envSchema = z.object({
   PUBLIC_SERVER_URL: z.string().optional(),
   RENDER_EXTERNAL_URL: z.string().optional(),
   COMPANION_APK_URL: z.string().optional(),
+  RECORDINGS_DIR: z.string().optional(),
+  RECORDINGS_ENCRYPTION_KEY: z.string().optional(),
 });
 
 export const env = envSchema.parse(process.env);

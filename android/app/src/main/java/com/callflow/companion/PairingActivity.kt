@@ -154,10 +154,13 @@ class PairingActivity : AppCompatActivity() {
                 put(
                     "permissions",
                     JSONObject().apply {
+                        put("callPhone", CallFlowService.hasCallPhonePermission(this@PairingActivity))
                         put("readPhoneState", CallLogSyncHelper.hasPhoneStatePermission(this@PairingActivity))
                         put("readCallLog", CallLogSyncHelper.hasCallLogPermission(this@PairingActivity))
+                        put("readMediaAudio", CallRecordingHelper.hasAudioStoragePermission(this@PairingActivity))
                     }
                 )
+                put("recordingCapability", CallRecordingHelper.detectCapability(this@PairingActivity).toJson())
             }
 
             val req = Request.Builder()

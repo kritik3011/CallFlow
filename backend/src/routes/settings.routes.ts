@@ -5,6 +5,11 @@ import { requireAuth, requireRole } from '../middleware/auth';
 import { prisma } from '../db/prisma';
 import { AppError } from '../middleware/errorHandler';
 import { broadcastToUserClients } from '../services/wsHub';
+import {
+  getRecordingPolicy,
+  purgeExpiredRecordings,
+  saveRecordingPolicy,
+} from '../services/recordingPolicy.service';
 
 export const settingsRouter = Router();
 settingsRouter.use(requireAuth);
@@ -457,6 +462,50 @@ settingsRouter.post(
       });
 
       res.json({ success: true, data: result });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+settingsRouter.get('/recording-policy', async (_req: Request, res: Response, next: NextFunction) => {
+  try {
+    const policy = await getRecordingPolicy();
+    res.json({ success: true, data: policy });
+  } catch (err) {
+    next(err);
+  }
+});
+
+const recordingPolicySchema = z.object({
+  autoRecordEnabled: z.boolean().optional(),
+  requireParticipantConsent: z.boolean().optional(),
+  retentionDays: z.coerce.number().int().min(1).max(3650).optional(),
+  allowManagerDownload: z.boolean().optional(),
+  allowSalespersonDownload: z.boolean().optional(),
+});
+
+settingsRouter.put(
+  '/recording-policy',
+  requireRole(UserRole.ADMIN, UserRole.MANAGER),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const body = recordingPolicySchema.parse(req.body);
+      const updated = await saveRecordingPolicy(body, req.user!.id);
+      res.json({ success: true, data: updated });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+settingsRouter.post(
+  '/recording-retention/purge',
+  requireRole(UserRole.ADMIN),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const purgedCount = await purgeExpiredRecordings(req.user!.id);
+      res.json({ success: true, data: { purgedCount } });
     } catch (err) {
       next(err);
     }

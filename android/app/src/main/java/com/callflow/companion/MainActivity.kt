@@ -31,9 +31,12 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvLastLead: TextView
     private lateinit var btnRedial: Button
     private lateinit var btnCallPermission: Button
+    private lateinit var btnRecordingPermission: Button
     private lateinit var btnOverlayPermission: Button
     private lateinit var btnBatteryOptimization: Button
     private lateinit var switchAutoCall: SwitchMaterial
+    private lateinit var switchRecordingConsent: SwitchMaterial
+    private lateinit var tvRecordingStatus: TextView
     private lateinit var tvPermSummary: TextView
 
     private val requestPermissions = registerForActivityResult(
@@ -77,13 +80,31 @@ class MainActivity : AppCompatActivity() {
         tvLastLead = findViewById(R.id.tvLastLead)
         btnRedial = findViewById(R.id.btnOpenDialerAgain)
         btnCallPermission = findViewById(R.id.btnCallPermission)
+        btnRecordingPermission = findViewById(R.id.btnRecordingPermission)
         btnOverlayPermission = findViewById(R.id.btnOverlayPermission)
         btnBatteryOptimization = findViewById(R.id.btnBatteryOptimization)
         switchAutoCall = findViewById(R.id.switchAutoCall)
+        switchRecordingConsent = findViewById(R.id.switchRecordingConsent)
+        tvRecordingStatus = findViewById(R.id.tvRecordingStatus)
         tvPermSummary = findViewById(R.id.tvPermSummary)
 
         btnCallPermission.setOnClickListener {
             requestPermissions.launch(arrayOf(Manifest.permission.CALL_PHONE))
+        }
+
+        btnRecordingPermission.setOnClickListener {
+            val audioPerm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                Manifest.permission.READ_MEDIA_AUDIO
+            } else {
+                Manifest.permission.READ_EXTERNAL_STORAGE
+            }
+            requestPermissions.launch(arrayOf(audioPerm))
+        }
+
+        switchRecordingConsent.isChecked = CallRecordingHelper.getConsentEnabled(this)
+        switchRecordingConsent.setOnCheckedChangeListener { _, isChecked ->
+            CallRecordingHelper.setConsentEnabled(this, isChecked)
+            updatePermissionSummary()
         }
 
         switchAutoCall.isChecked = CallFlowService.isAutoCallEnabled(this)
@@ -240,6 +261,10 @@ class MainActivity : AppCompatActivity() {
     private fun updatePermissionSummary() {
         val callPhoneOk = CallFlowService.hasCallPhonePermission(this)
         val autoCallOn = CallFlowService.isAutoCallEnabled(this)
+        val audioPermOk = CallRecordingHelper.hasAudioStoragePermission(this)
+        val consentOk = CallRecordingHelper.getConsentEnabled(this)
+        val capability = CallRecordingHelper.detectCapability(this)
+        val queuedCount = EncryptedRecordingQueue.pendingCount(this)
         val overlayOk = Settings.canDrawOverlays(this)
         val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
         val batteryOk = pm?.isIgnoringBatteryOptimizations(packageName) == true
@@ -250,12 +275,18 @@ class MainActivity : AppCompatActivity() {
         val camOk = ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
 
         btnCallPermission.visibility = if (callPhoneOk) View.GONE else View.VISIBLE
+        btnRecordingPermission.visibility = if (audioPermOk) View.GONE else View.VISIBLE
         btnOverlayPermission.visibility = if (overlayOk) View.GONE else View.VISIBLE
         btnBatteryOptimization.visibility = if (batteryOk) View.GONE else View.VISIBLE
         switchAutoCall.isChecked = autoCallOn
+        switchRecordingConsent.isChecked = consentOk
+
+        tvRecordingStatus.text = "Recording Sync: ${capability.mode} • ${capability.note}" +
+            if (queuedCount > 0) "\nEncrypted Upload Queue: $queuedCount pending upload(s)" else ""
 
         tvPermSummary.text = buildString {
             append("• Direct Auto-Call (No extra tap on phone): ${if (callPhoneOk && autoCallOn) "Active" else if (callPhoneOk) "Paused (Dialer only)" else "Tap Allow Direct Auto-Call above"}\n")
+            append("• OEM Call Recording Sync: ${if (audioPermOk) "${capability.mode} (${if (consentOk) "Consent Confirmed" else "Consent Needed"})" else "Grant Media Audio permission"}\n")
             append("• Keep Connection Alive (Unrestricted Battery): ${if (batteryOk) "Enabled" else "Recommended to prevent drops"}\n")
             append("• Background Auto-Dialer (Display over apps): ${if (overlayOk) "Enabled" else "Needed when app is minimized"}\n")
             append("• Notifications: ${if (notifOk) "Granted" else "Needed for background call alerts"}\n")
@@ -284,6 +315,9 @@ class MainActivity : AppCompatActivity() {
                 )
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     toAsk.add(Manifest.permission.POST_NOTIFICATIONS)
+                    toAsk.add(Manifest.permission.READ_MEDIA_AUDIO)
+                } else {
+                    toAsk.add(Manifest.permission.READ_EXTERNAL_STORAGE)
                 }
                 requestPermissions.launch(toAsk.toTypedArray())
             }

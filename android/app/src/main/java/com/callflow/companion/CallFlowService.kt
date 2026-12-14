@@ -26,8 +26,10 @@ import android.telephony.TelephonyCallback
 import android.telephony.TelephonyManager
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
@@ -62,6 +64,8 @@ class CallFlowService : Service() {
     private var activeCallPhone: String? = null
     private var activeCallDispatchedAtMs: Long = 0L
     private var sawOffhook = false
+    private var incomingStartedAtMs: Long = 0L
+    private var incomingSawOffhook = false
 
     private var telephonyCallback: Any? = null
     @Suppress("DEPRECATION")
@@ -72,6 +76,7 @@ class CallFlowService : Service() {
             if (!shouldRun) return
             if (isConnected) {
                 sendHeartbeat()
+                EncryptedRecordingQueue.drainAsync(this@CallFlowService, prefs)
             } else if (isConnecting && System.currentTimeMillis() - connectStartedAtMs > 25_000L) {
                 isConnecting = false
                 connectWebSocket(force = true)
@@ -266,6 +271,7 @@ class CallFlowService : Service() {
                 broadcastStatus("CONNECTED", "Connected to desktop")
                 mainHandler.removeCallbacks(heartbeatRunnable)
                 mainHandler.post(heartbeatRunnable)
+                EncryptedRecordingQueue.drainAsync(this@CallFlowService, prefs)
             }
 
             override fun onMessage(ws: WebSocket, text: String) {
@@ -444,8 +450,34 @@ class CallFlowService : Service() {
     }
 
     private fun handleTelephonyStateChange(state: Int) {
-        val reqId = activeCallRequestId ?: return
-        val phone = activeCallPhone ?: return
+        val reqId = activeCallRequestId
+        val phone = activeCallPhone
+
+        if (reqId == null || phone == null) {
+            when (state) {
+                TelephonyManager.CALL_STATE_RINGING -> {
+                    incomingStartedAtMs = System.currentTimeMillis()
+                }
+                TelephonyManager.CALL_STATE_OFFHOOK -> {
+                    incomingSawOffhook = true
+                    if (incomingStartedAtMs == 0L) incomingStartedAtMs = System.currentTimeMillis()
+                }
+                TelephonyManager.CALL_STATE_IDLE -> {
+                    if (incomingSawOffhook) {
+                        val startedAt = incomingStartedAtMs
+                        val endedAt = System.currentTimeMillis()
+                        incomingSawOffhook = false
+                        incomingStartedAtMs = 0L
+                        mainHandler.postDelayed({
+                            syncStandaloneCallAndRecording(startedAt, endedAt)
+                        }, 2_500L)
+                    } else {
+                        incomingStartedAtMs = 0L
+                    }
+                }
+            }
+            return
+        }
 
         when (state) {
             TelephonyManager.CALL_STATE_RINGING -> {
@@ -468,10 +500,32 @@ class CallFlowService : Service() {
                         put("source", "TELEPHONY_CALLBACK")
                     }
                 )
+                val capability = CallRecordingHelper.detectCapability(this)
+                val consentOk = CallRecordingHelper.getConsentEnabled(this)
+                val initialRecStatus = when {
+                    !consentOk -> "CONSENT_REQUIRED"
+                    capability.mode == "OEM_DIALER_SYNC" -> "RECORDING"
+                    capability.mode == "PERMISSION_REQUIRED" -> "UNAVAILABLE"
+                    else -> "NOT_SUPPORTED"
+                }
+                if (initialRecStatus == "RECORDING") {
+                    updateServiceNotification("Call in progress • Recording sync active")
+                }
+                sendWsEvent(
+                    "RECORDING_STATUS",
+                    JSONObject().apply {
+                        put("callRequestId", reqId)
+                        put("status", initialRecStatus)
+                        put("consentObtained", consentOk)
+                        put("consentMethod", if (consentOk) "PRE_CALL_IN_APP_CONFIRMATION" else "NOT_CONFIRMED")
+                        put("capabilityNote", capability.note)
+                    }
+                )
             }
             TelephonyManager.CALL_STATE_IDLE -> {
                 if (sawOffhook) {
                     sawOffhook = false
+                    updateServiceNotification(if (isConnected) "Connected to CallFlow desktop" else "Reconnecting...")
                     sendWsEvent(
                         "CALL_STATE_UPDATE",
                         JSONObject().apply {
@@ -480,13 +534,11 @@ class CallFlowService : Service() {
                             put("source", "TELEPHONY_CALLBACK")
                         }
                     )
-                    // Wait 1.5s for Android CallLog ContentProvider to flush the ended call, then sync if permitted
+                    // Wait 2.5s for Android CallLog & OEM Call Recorder to flush to storage, then sync safely
+                    val callEndedAtMs = System.currentTimeMillis()
+                    val startedAtMs = activeCallDispatchedAtMs
                     mainHandler.postDelayed({
-                        val entry = CallLogSyncHelper.findRecentCallEntry(
-                            this,
-                            phone,
-                            activeCallDispatchedAtMs
-                        )
+                        val entry = CallLogSyncHelper.findRecentCallEntry(this, phone, startedAtMs)
                         if (entry != null) {
                             sendWsEvent(
                                 "CALL_LOG_SYNC",
@@ -502,11 +554,119 @@ class CallFlowService : Service() {
                                 }
                             )
                         }
+                        processRecordingAfterCall(reqId, phone, startedAtMs, callEndedAtMs)
                         activeCallRequestId = null
                         activeCallPhone = null
-                    }, 1_500L)
+                    }, 2_500L)
                 }
             }
+        }
+    }
+
+    private fun syncStandaloneCallAndRecording(startedAtMs: Long, endedAtMs: Long) {
+        val serverUrl = prefs.serverUrl?.trimEnd('/') ?: return
+        val deviceToken = prefs.deviceToken ?: return
+        val entry = CallLogSyncHelper.findRecentCallEntry(this, "", startedAtMs) ?: return
+
+        Thread {
+            val payload = JSONObject().apply {
+                put("externalCallId", entry.externalCallId)
+                put("phoneNumber", entry.phoneNumber)
+                put("direction", entry.direction)
+                put("status", entry.status)
+                put("startedAt", entry.startedAtIso)
+                put("endedAt", entry.endedAtIso)
+                put("durationSeconds", entry.durationSeconds)
+            }
+            val req = Request.Builder()
+                .url("$serverUrl/api/calls/sync")
+                .addHeader("Authorization", "Bearer $deviceToken")
+                .post(payload.toString().toRequestBody("application/json".toMediaType()))
+                .build()
+
+            val syncedCallId = runCatching {
+                httpClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use null
+                    val body = JSONObject(resp.body?.string() ?: "{}")
+                    body.optJSONObject("data")?.optJSONArray("calls")?.optJSONObject(0)?.optString("id")
+                }
+            }.getOrNull()
+
+            if (!syncedCallId.isNullOrBlank()) {
+                processRecordingAfterCall(syncedCallId, entry.phoneNumber, startedAtMs, endedAtMs)
+            }
+        }.start()
+    }
+
+    private fun processRecordingAfterCall(
+        callRequestId: String,
+        phone: String,
+        startedAtMs: Long,
+        endedAtMs: Long
+    ) {
+        val capability = CallRecordingHelper.detectCapability(this)
+        val consentOk = CallRecordingHelper.getConsentEnabled(this)
+        if (!consentOk) {
+            sendWsEvent(
+                "RECORDING_STATUS",
+                JSONObject().apply {
+                    put("callRequestId", callRequestId)
+                    put("status", "CONSENT_REQUIRED")
+                    put("consentObtained", false)
+                    put("capabilityNote", "Recording skipped because participant consent confirmation is off.")
+                }
+            )
+            return
+        }
+        if (!capability.hasMediaPermission) {
+            sendWsEvent(
+                "RECORDING_STATUS",
+                JSONObject().apply {
+                    put("callRequestId", callRequestId)
+                    put("status", "UNAVAILABLE")
+                    put("consentObtained", true)
+                    put("capabilityNote", capability.note)
+                }
+            )
+            return
+        }
+
+        val located = CallRecordingHelper.findRecentOemRecording(this, phone, startedAtMs, endedAtMs)
+        if (located != null) {
+            sendWsEvent(
+                "RECORDING_STATUS",
+                JSONObject().apply {
+                    put("callRequestId", callRequestId)
+                    put("status", "PROCESSING")
+                    put("consentObtained", true)
+                    put("consentMethod", "PRE_CALL_IN_APP_CONFIRMATION")
+                    put("capabilityNote", capability.note)
+                }
+            )
+            EncryptedRecordingQueue.enqueue(
+                context = this,
+                callRequestId = callRequestId,
+                located = located,
+                consentObtained = true,
+                consentMethod = "PRE_CALL_IN_APP_CONFIRMATION",
+                capabilityNote = capability.note
+            )
+            EncryptedRecordingQueue.drainAsync(this, prefs) {
+                broadcastStatus(
+                    if (isConnected) "CONNECTED" else "DISCONNECTED",
+                    if (isConnected) "Connected to desktop" else "Reconnecting to desktop..."
+                )
+            }
+        } else {
+            sendWsEvent(
+                "RECORDING_STATUS",
+                JSONObject().apply {
+                    put("callRequestId", callRequestId)
+                    put("status", if (capability.mode == "OEM_DIALER_SYNC") "UNAVAILABLE" else "NOT_SUPPORTED")
+                    put("consentObtained", true)
+                    put("capabilityNote", capability.note)
+                }
+            )
         }
     }
 
@@ -533,8 +693,10 @@ class CallFlowService : Service() {
                         put("callPhone", hasCallPhonePermission(this@CallFlowService))
                         put("readPhoneState", CallLogSyncHelper.hasPhoneStatePermission(this@CallFlowService))
                         put("readCallLog", CallLogSyncHelper.hasCallLogPermission(this@CallFlowService))
+                        put("readMediaAudio", CallRecordingHelper.hasAudioStoragePermission(this@CallFlowService))
                     }
                 )
+                put("recordingCapability", CallRecordingHelper.detectCapability(this@CallFlowService).toJson())
             }
         )
     }

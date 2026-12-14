@@ -42,6 +42,14 @@
             android:visibility="gone" />
 
         <Button
+            android:id="@+id/btnRecordingPermission"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="Allow Call Recording Sync (Media Audio Access)"
+            android:visibility="gone" />
+
+        <Button
             android:id="@+id/btnOverlayPermission"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -64,6 +72,24 @@
             android:layout_marginTop="8dp"
             android:checked="true"
             android:text="Auto-Call Immediately (without tapping Call on phone)" />
+
+        <com.google.android.material.switchmaterial.SwitchMaterial
+            android:id="@+id/switchRecordingConsent"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:checked="false"
+            android:text="Participant Consent Confirmed for Call Recording Sync" />
+
+        <TextView
+            android:id="@+id/tvRecordingStatus"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:background="#F1F5F9"
+            android:padding="10dp"
+            android:text="Checking recording capability..."
+            android:textSize="12sp" />
 
         <LinearLayout
             android:layout_width="match_parent"

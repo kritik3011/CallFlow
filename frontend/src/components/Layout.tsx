@@ -3,6 +3,7 @@ import { NavLink, Outlet, useLocation } from 'react-router-dom';
 import {
   BarChart3,
   CalendarClock,
+  FileAudio,
   FileSpreadsheet,
   History,
   LayoutDashboard,
@@ -28,6 +29,7 @@ const navItems = [
   { to: '/import-history', label: 'Import History', icon: History },
   { to: '/calling', label: 'Calling', icon: PhoneCall },
   { to: '/call-history', label: 'Call History', icon: Phone },
+  { to: '/recordings', label: 'Call Recordings', icon: FileAudio },
   { to: '/follow-ups', label: 'Follow-ups', icon: CalendarClock },
   { to: '/analytics', label: 'Analytics', icon: BarChart3 },
   { to: '/team', label: 'Team', icon: Users },

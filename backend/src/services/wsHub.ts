@@ -1,7 +1,7 @@
 import { Server as HttpServer, IncomingMessage } from 'http';
 import crypto from 'crypto';
 import jwt from 'jsonwebtoken';
-import { CallDataSource, CallDirection, CallState, DeviceStatus } from '@prisma/client';
+import { CallDataSource, CallDirection, CallState, DeviceStatus, RecordingStatus } from '@prisma/client';
 import { RawData, WebSocket, WebSocketServer } from 'ws';
 import { env } from '../config/env';
 import { prisma } from '../db/prisma';
@@ -321,6 +321,7 @@ async function handleDeviceMessage(conn: ConnectedDeviceSocket, raw: string) {
           ...(battery !== undefined ? { batteryLevel: battery } : {}),
           ...(networkType !== undefined ? { networkType } : {}),
           ...(payload.permissions ? { permissionsJson: payload.permissions as object } : {}),
+          ...(payload.recordingCapability ? { recordingCapabilityJson: payload.recordingCapability as object } : {}),
         },
       })
       .catch(() => {});
@@ -339,6 +340,72 @@ async function handleDeviceMessage(conn: ConnectedDeviceSocket, raw: string) {
         },
       });
     }
+    return;
+  }
+
+  if (type === 'RECORDING_STATUS') {
+    const callRequestId = typeof payload.callRequestId === 'string' ? payload.callRequestId : '';
+    const rawStatus = typeof payload.status === 'string' ? payload.status.toUpperCase() : '';
+    const allowedPreUpload = new Set<RecordingStatus>([
+      RecordingStatus.RECORDING,
+      RecordingStatus.PROCESSING,
+      RecordingStatus.FAILED,
+      RecordingStatus.NOT_SUPPORTED,
+      RecordingStatus.CONSENT_REQUIRED,
+      RecordingStatus.UNAVAILABLE,
+    ]);
+    if (!callRequestId || !allowedPreUpload.has(rawStatus as RecordingStatus)) return;
+
+    const callLog = await prisma.callLog.findUnique({
+      where: { id: callRequestId },
+      select: { id: true, leadId: true, userId: true, deviceId: true },
+    });
+    if (!callLog) return;
+
+    const existing = await prisma.callRecording.findUnique({
+      where: { callLogId: callLog.id },
+      select: { id: true, recordingStatus: true, storageKey: true, deletedAt: true },
+    });
+    if (existing?.recordingStatus === RecordingStatus.COMPLETED && existing.storageKey && !existing.deletedAt) {
+      return;
+    }
+
+    const consentObtained = typeof payload.consentObtained === 'boolean' ? payload.consentObtained : undefined;
+    const consentMethod = typeof payload.consentMethod === 'string' ? payload.consentMethod : undefined;
+    const capabilityNote = typeof payload.capabilityNote === 'string' ? payload.capabilityNote : undefined;
+
+    const rec = await prisma.callRecording.upsert({
+      where: { callLogId: callLog.id },
+      update: {
+        deviceId: conn.deviceId,
+        recordingStatus: rawStatus as RecordingStatus,
+        ...(capabilityNote !== undefined ? { capabilityNote } : {}),
+        ...(consentObtained !== undefined ? { consentObtained } : {}),
+        ...(consentMethod ? { consentMethod, consentRecordedAt: new Date() } : {}),
+      },
+      create: {
+        callLogId: callLog.id,
+        leadId: callLog.leadId,
+        salespersonId: callLog.userId ?? conn.userId,
+        deviceId: conn.deviceId,
+        recordingStatus: rawStatus as RecordingStatus,
+        capabilityNote: capabilityNote ?? null,
+        consentObtained: consentObtained ?? false,
+        consentMethod: consentMethod ?? null,
+        consentRecordedAt: consentObtained ? new Date() : null,
+      },
+    });
+
+    broadcastToUserClients(conn.userId, {
+      type: 'RECORDING_STATUS_UPDATE',
+      payload: {
+        recordingId: rec.id,
+        callLogId: rec.callLogId,
+        leadId: rec.leadId,
+        recordingStatus: rec.recordingStatus,
+        capabilityNote: rec.capabilityNote,
+      },
+    });
     return;
   }
 

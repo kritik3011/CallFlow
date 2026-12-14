@@ -11,6 +11,7 @@ import {
 } from 'recharts';
 import {
   Download,
+  FileAudio,
   PhoneCall,
   PhoneIncoming,
   PhoneMissed,
@@ -82,6 +83,39 @@ interface AnalyticsOverview {
   }>;
   byCourse: Array<{ courseName: string; totalCalls: number; answeredCalls: number; leadsCount: number; conversions: number }>;
   bySource: Array<{ sourceName: string; totalCalls: number; answeredCalls: number; leadsCount: number; conversions: number }>;
+  recordingStats?: {
+    summary: {
+      totalAttempts: number;
+      totalRecordedCalls: number;
+      completedCount: number;
+      failedCount: number;
+      notSupportedCount: number;
+      consentRequiredCount: number;
+      unavailableCount: number;
+      recordingSuccessRate: number;
+      recordingFailureRate: number;
+      totalRecordingDurationSeconds: number;
+    };
+    bySalesperson: Array<{
+      userId: string;
+      name: string;
+      email: string;
+      total: number;
+      completed: number;
+      failed: number;
+      successRatePercent: number;
+      durationSeconds: number;
+    }>;
+    byCourse: Array<{
+      courseName: string;
+      total: number;
+      completed: number;
+      failed: number;
+      durationSeconds: number;
+    }>;
+    dailyTrends: Array<{ date: string; total: number; completed: number; failed: number; durationSeconds: number }>;
+    weeklyTrends: Array<{ week: string; total: number; completed: number; failed: number; durationSeconds: number }>;
+  };
 }
 
 function formatDuration(sec: number): string {
@@ -102,6 +136,8 @@ export function AnalyticsPage() {
   const [userId, setUserId] = useState('');
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
+  const [recordingStatus, setRecordingStatus] = useState('');
+  const [recDirection, setRecDirection] = useState('');
   const [activityTab, setActivityTab] = useState<'DAILY' | 'WEEKLY' | 'HOURLY'>('DAILY');
   const [loading, setLoading] = useState(true);
 
@@ -113,6 +149,8 @@ export function AnalyticsPage() {
           userId: userId || undefined,
           dateFrom: dateFrom || undefined,
           dateTo: dateTo || undefined,
+          recordingStatus: recordingStatus || undefined,
+          direction: recDirection || undefined,
         },
       });
       setData(res.data.data as AnalyticsOverview);
@@ -123,7 +161,7 @@ export function AnalyticsPage() {
 
   useEffect(() => {
     loadAnalytics();
-  }, [userId, dateFrom, dateTo]);
+  }, [userId, dateFrom, dateTo, recordingStatus, recDirection]);
 
   const handleExport = async (type: 'calls' | 'leads' | 'performance', format: 'xlsx' | 'csv') => {
     await downloadApiFile('/analytics/export', `callflow-${type}-report.${format}`, {
@@ -132,6 +170,8 @@ export function AnalyticsPage() {
       userId: userId || undefined,
       dateFrom: dateFrom || undefined,
       dateTo: dateTo || undefined,
+      recordingStatus: recordingStatus || undefined,
+      direction: recDirection || undefined,
     });
   };
 
@@ -173,13 +213,36 @@ export function AnalyticsPage() {
               onChange={(e) => setDateTo(e.target.value)}
               className="px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
             />
-            {(userId || dateFrom || dateTo) && (
+            <select
+              value={recDirection}
+              onChange={(e) => setRecDirection(e.target.value)}
+              className="px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
+            >
+              <option value="">All Directions</option>
+              <option value="OUTGOING">Outgoing</option>
+              <option value="INCOMING">Incoming</option>
+            </select>
+            <select
+              value={recordingStatus}
+              onChange={(e) => setRecordingStatus(e.target.value)}
+              className="px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
+            >
+              <option value="">All Recording Statuses</option>
+              <option value="COMPLETED">COMPLETED</option>
+              <option value="FAILED">FAILED</option>
+              <option value="NOT_SUPPORTED">NOT_SUPPORTED</option>
+              <option value="CONSENT_REQUIRED">CONSENT_REQUIRED</option>
+              <option value="UNAVAILABLE">UNAVAILABLE</option>
+            </select>
+            {(userId || dateFrom || dateTo || recordingStatus || recDirection) && (
               <button
                 type="button"
                 onClick={() => {
                   setUserId('');
                   setDateFrom('');
                   setDateTo('');
+                  setRecordingStatus('');
+                  setRecDirection('');
                 }}
                 className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs"
               >
@@ -502,6 +565,84 @@ export function AnalyticsPage() {
           </table>
         </div>
       </div>
+
+      {/* Call Recording Analytics */}
+      {data?.recordingStats && (
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <FileAudio className="w-5 h-5 text-brand-600" />
+              <h3 className="font-bold text-sm">Call Recording Analytics</h3>
+            </div>
+            <span className="text-xs text-slate-500">
+              {data.recordingStats.summary.totalRecordedCalls} recorded of {data.recordingStats.summary.totalAttempts} tracked
+            </span>
+          </div>
+
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/50">
+              <div className="text-xs text-slate-500">Total Recorded Calls</div>
+              <div className="text-xl font-bold mt-1">{data.recordingStats.summary.totalRecordedCalls}</div>
+            </div>
+            <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/50">
+              <div className="text-xs text-slate-500">Recording Success Rate</div>
+              <div className="text-xl font-bold mt-1 text-emerald-600">
+                {data.recordingStats.summary.recordingSuccessRate}%
+              </div>
+            </div>
+            <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/50">
+              <div className="text-xs text-slate-500">Recording Failure Rate</div>
+              <div className="text-xl font-bold mt-1 text-rose-500">
+                {data.recordingStats.summary.recordingFailureRate}%
+              </div>
+            </div>
+            <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/50">
+              <div className="text-xs text-slate-500">Total Recording Duration</div>
+              <div className="text-xl font-bold mt-1">
+                {formatDuration(data.recordingStats.summary.totalRecordingDurationSeconds)}
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <div className="border border-slate-200 dark:border-slate-800 rounded-xl p-4">
+              <h4 className="font-semibold text-xs uppercase text-slate-500 mb-3">Salesperson Recording Stats</h4>
+              {data.recordingStats.bySalesperson.length === 0 ? (
+                <div className="text-xs text-slate-400">No salesperson recording data yet.</div>
+              ) : (
+                <div className="space-y-2 text-xs">
+                  {data.recordingStats.bySalesperson.map((sp) => (
+                    <div key={sp.userId} className="flex items-center justify-between">
+                      <span className="font-medium truncate">{sp.name}</span>
+                      <span className="text-slate-500 font-mono">
+                        {sp.completed}/{sp.total} ({sp.successRatePercent}%) · {formatDuration(sp.durationSeconds)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="border border-slate-200 dark:border-slate-800 rounded-xl p-4">
+              <h4 className="font-semibold text-xs uppercase text-slate-500 mb-3">Course-wise Recording Stats</h4>
+              {data.recordingStats.byCourse.length === 0 ? (
+                <div className="text-xs text-slate-400">No course recording data yet.</div>
+              ) : (
+                <div className="space-y-2 text-xs">
+                  {data.recordingStats.byCourse.map((c) => (
+                    <div key={c.courseName} className="flex items-center justify-between">
+                      <span className="font-medium truncate">{c.courseName}</span>
+                      <span className="text-slate-500 font-mono">
+                        {c.completed}/{c.total} rec · {formatDuration(c.durationSeconds)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Individual Calling Records for Selected ID / All Team */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden">

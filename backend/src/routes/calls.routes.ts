@@ -277,6 +277,15 @@ callsRouter.get('/', async (req: Request, res: Response, next: NextFunction) => 
           user: { select: { id: true, name: true, email: true } },
           device: { select: { id: true, deviceName: true } },
           disposition: true,
+          recording: {
+            select: {
+              id: true,
+              recordingStatus: true,
+              duration: true,
+              fileSize: true,
+              deletedAt: true,
+            },
+          },
         },
       }),
       prisma.callLog.count({ where }),

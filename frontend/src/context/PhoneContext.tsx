@@ -251,6 +251,9 @@ export function PhoneProvider({ children }: { children: React.ReactNode }) {
               };
             });
             window.dispatchEvent(new CustomEvent('callflow:call-updated'));
+          } else if (msg.type === 'RECORDING_STATUS_UPDATE' || msg.type === 'RECORDING_READY') {
+            window.dispatchEvent(new CustomEvent('callflow:recording-updated'));
+            window.dispatchEvent(new CustomEvent('callflow:call-updated'));
           } else if (msg.type === 'CALL_LOG_SYNCED' && msg.payload?.callRequestId) {
             setActiveCall((prev) => {
               if (!prev || prev.callLogId !== msg.payload.callRequestId) return prev;
