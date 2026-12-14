@@ -1,5 +1,5 @@
 import { useEffect } from 'react';
-import { NavLink, Outlet, useLocation } from 'react-router-dom';
+import { Link, NavLink, Outlet, useLocation } from 'react-router-dom';
 import {
   BarChart3,
   CalendarClock,
@@ -158,6 +158,13 @@ export function Layout() {
         <header className="h-16 px-6 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex items-center justify-between">
           <h1 className="text-lg font-semibold tracking-tight">{currentNav?.label ?? 'CallFlow CRM'}</h1>
           <div className="flex items-center gap-3">
+            <Link
+              to="/recordings"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+            >
+              <FileAudio className="w-3.5 h-3.5 text-brand-600 dark:text-indigo-400" />
+              <span>Call Recordings</span>
+            </Link>
             <button
               onClick={toggleDarkMode}
               className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"

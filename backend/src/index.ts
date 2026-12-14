@@ -40,6 +40,7 @@ export function createApp(dbMode: 'external' | 'embedded' = 'external') {
           scriptSrc: ["'self'", "'unsafe-inline'"],
           styleSrc: ["'self'", "'unsafe-inline'"],
           imgSrc: ["'self'", 'data:', 'blob:'],
+          mediaSrc: ["'self'", 'https:', 'http://127.0.0.1:*', 'http://localhost:*', 'blob:', 'data:'],
           connectSrc: ["'self'", 'https:', 'ws:', 'wss:', 'http://127.0.0.1:*', 'http://localhost:*'],
         },
       },

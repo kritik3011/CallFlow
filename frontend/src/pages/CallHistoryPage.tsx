@@ -1,6 +1,12 @@
 import { useEffect, useState } from 'react';
-import { Clock, Filter, PhoneIncoming, PhoneOutgoing, Search } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
+import { Clock, FileAudio, Filter, PhoneIncoming, PhoneOutgoing, Search } from 'lucide-react';
 import { api } from '../api/client';
+import {
+  RECORDING_STATUS_BADGE,
+  RecordingStatusType,
+  formatAudioClock,
+} from '../utils/recordingHelpers';
 
 interface CallLogRow {
   id: string;
@@ -17,6 +23,13 @@ interface CallLogRow {
   lead?: { id: string; name: string } | null;
   user?: { id: string; name: string } | null;
   device?: { id: string; deviceName: string } | null;
+  recording?: {
+    id: string;
+    recordingStatus: RecordingStatusType;
+    duration: number;
+    fileSize: number;
+    deletedAt?: string | null;
+  } | null;
 }
 
 const SOURCE_BADGE: Record<string, string> = {
@@ -26,6 +39,7 @@ const SOURCE_BADGE: Record<string, string> = {
 };
 
 export function CallHistoryPage() {
+  const navigate = useNavigate();
   const [calls, setCalls] = useState<CallLogRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
@@ -134,6 +148,7 @@ export function CallHistoryPage() {
                 <th className="px-4 py-3">State</th>
                 <th className="px-4 py-3">Duration</th>
                 <th className="px-4 py-3">Outcome</th>
+                <th className="px-4 py-3">Recording</th>
                 <th className="px-4 py-3">Data Source</th>
                 <th className="px-4 py-3">Salesperson / Device</th>
               </tr>
@@ -141,13 +156,13 @@ export function CallHistoryPage() {
             <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
               {loading ? (
                 <tr>
-                  <td colSpan={9} className="px-4 py-10 text-center text-slate-500">
+                  <td colSpan={10} className="px-4 py-10 text-center text-slate-500">
                     Loading call history...
                   </td>
                 </tr>
               ) : calls.length === 0 ? (
                 <tr>
-                  <td colSpan={9} className="px-4 py-10 text-center text-slate-500">
+                  <td colSpan={10} className="px-4 py-10 text-center text-slate-500">
                     No calls logged yet. Click Call on any lead or use the Calling Queue to place your first call.
                   </td>
                 </tr>
@@ -177,6 +192,26 @@ export function CallHistoryPage() {
                       </span>
                     </td>
                     <td className="px-4 py-3 text-xs">{c.outcome ? c.outcome.replace(/_/g, ' ') : '—'}</td>
+                    <td className="px-4 py-3 text-xs">
+                      {c.recording && !c.recording.deletedAt ? (
+                        <button
+                          type="button"
+                          onClick={() => navigate('/recordings')}
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold hover:opacity-80 ${
+                            RECORDING_STATUS_BADGE[c.recording.recordingStatus]
+                          }`}
+                        >
+                          <FileAudio className="w-3 h-3" />
+                          <span>
+                            {c.recording.recordingStatus === 'COMPLETED'
+                              ? `Play (${formatAudioClock(c.recording.duration)})`
+                              : c.recording.recordingStatus}
+                          </span>
+                        </button>
+                      ) : (
+                        <span className="text-slate-400">—</span>
+                      )}
+                    </td>
                     <td className="px-4 py-3">
                       <span
                         className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${

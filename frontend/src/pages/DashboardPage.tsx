@@ -7,6 +7,7 @@ import {
   Clock,
   Download,
   Eye,
+  FileAudio,
   FileSpreadsheet,
   PhoneCall,
   PhoneMissed,
@@ -254,6 +255,13 @@ export function DashboardPage() {
           >
             <FileSpreadsheet className="w-4 h-4" />
             <span>Import Excel</span>
+          </button>
+          <button
+            onClick={() => navigate('/recordings')}
+            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-sm font-semibold hover:bg-slate-100 dark:hover:bg-slate-800"
+          >
+            <FileAudio className="w-4 h-4 text-brand-600 dark:text-indigo-400" />
+            <span>Call Recordings</span>
           </button>
           <button
             type="button"
