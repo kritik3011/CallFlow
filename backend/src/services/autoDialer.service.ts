@@ -470,6 +470,7 @@ export async function startCampaign(campaignId: string) {
         status: AutoDialerCampaignStatus.RUNNING,
         startedAt: campaign.startedAt ?? new Date(),
         pausedAt: null,
+        completedAt: null,
         nextCallScheduledAt: null,
         cooldownRemainingSec: 0,
         lastError: null,
@@ -556,6 +557,7 @@ export async function resumeCampaign(campaignId: string) {
       data: {
         status: AutoDialerCampaignStatus.RUNNING,
         pausedAt: null,
+        completedAt: null,
         nextCallScheduledAt: null,
         cooldownRemainingSec: 0,
         lastError: null,
@@ -674,11 +676,8 @@ export async function safeNextLead(campaignId: string) {
       );
     }
 
-    if (
-      campaign.status === AutoDialerCampaignStatus.STOPPED ||
-      campaign.status === AutoDialerCampaignStatus.COMPLETED
-    ) {
-      throw new AppError('Campaign has already ended', 400, 'CAMPAIGN_ENDED');
+    if (campaign.status === AutoDialerCampaignStatus.COMPLETED) {
+      throw new AppError('Campaign has already completed', 400, 'CAMPAIGN_ENDED');
     }
 
     clearCooldownTimer(campaignId);
@@ -688,6 +687,7 @@ export async function safeNextLead(campaignId: string) {
         status: AutoDialerCampaignStatus.RUNNING,
         startedAt: campaign.startedAt ?? new Date(),
         pausedAt: null,
+        completedAt: null,
         nextCallScheduledAt: null,
         cooldownRemainingSec: 0,
         lastError: null,

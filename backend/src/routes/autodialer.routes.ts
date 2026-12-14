@@ -376,10 +376,6 @@ autoDialerRouter.post(
       const campaign = await authorizeCampaignAccess(req, campaignId, 'manage');
       const body = addLeadsSchema.parse(req.body);
 
-      if (campaign.status === AutoDialerCampaignStatus.STOPPED) {
-        throw new AppError('Cannot add leads to a stopped campaign', 400, 'CAMPAIGN_STOPPED');
-      }
-
       const dbCampaign = await prisma.autoDialerCampaign.findUnique({
         where: { id: campaignId },
         select: { salespersonId: true, allowDuplicateLeads: true },
@@ -443,7 +439,10 @@ autoDialerRouter.post(
           })),
         });
 
-        if (campaign.status === AutoDialerCampaignStatus.COMPLETED) {
+        if (
+          campaign.status === AutoDialerCampaignStatus.COMPLETED ||
+          campaign.status === AutoDialerCampaignStatus.STOPPED
+        ) {
           await tx.autoDialerCampaign.update({
             where: { id: campaignId },
             data: { status: AutoDialerCampaignStatus.IDLE, completedAt: null },

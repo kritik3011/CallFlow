@@ -585,7 +585,7 @@ export function ProgressiveAutoDialerPage() {
 
               {/* Control Buttons */}
               <div className="flex flex-wrap items-center gap-2">
-                {snapshot.status === 'IDLE' && (
+                {(snapshot.status === 'IDLE' || snapshot.status === 'STOPPED') && (
                   <button
                     type="button"
                     disabled={!!busyAction || snapshot.counts.pending === 0}
@@ -621,7 +621,7 @@ export function ProgressiveAutoDialerPage() {
                   </button>
                 )}
 
-                {snapshot.status !== 'COMPLETED' && snapshot.status !== 'STOPPED' && (
+                {snapshot.status !== 'COMPLETED' && (
                   <>
                     <button
                       type="button"
@@ -653,15 +653,17 @@ export function ProgressiveAutoDialerPage() {
                       <span>Next Lead</span>
                     </button>
 
-                    <button
-                      type="button"
-                      disabled={!!busyAction}
-                      onClick={() => runControlAction('stop', 'stop')}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-rose-300 dark:border-rose-500/40 text-rose-700 dark:text-rose-300 text-xs font-semibold hover:bg-rose-50 dark:hover:bg-rose-500/10 disabled:opacity-40"
-                    >
-                      <Square className="w-4 h-4" />
-                      <span>Stop</span>
-                    </button>
+                    {snapshot.status !== 'STOPPED' && (
+                      <button
+                        type="button"
+                        disabled={!!busyAction}
+                        onClick={() => runControlAction('stop', 'stop')}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-rose-300 dark:border-rose-500/40 text-rose-700 dark:text-rose-300 text-xs font-semibold hover:bg-rose-50 dark:hover:bg-rose-500/10 disabled:opacity-40"
+                      >
+                        <Square className="w-4 h-4" />
+                        <span>Stop</span>
+                      </button>
+                    )}
                   </>
                 )}
               </div>

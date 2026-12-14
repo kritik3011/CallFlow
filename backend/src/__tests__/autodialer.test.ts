@@ -292,7 +292,7 @@ describe('SIM-Based Progressive Auto Dialer Module', () => {
     const call2Id = dispatch2.payload.callRequestId as string;
     expect(call2Id).not.toBe(call1Id);
 
-    // 6. Simulate Call #2 ended -> enters cooldown for #3 -> test Pause, Cancel Countdown, Skip #3 -> COMPLETED
+    // 6. Simulate Call #2 ended -> enters cooldown for #3 -> test Pause, Cancel Countdown, Stop, and Start again
     const cooldown2Promise = waitForMessage(
       clientWs,
       (m) => m.type === 'AUTO_DIALER_STATE' && m.payload?.status === 'COOLDOWN'
@@ -319,15 +319,40 @@ describe('SIM-Based Progressive Auto Dialer Module', () => {
     expect(cancelCooldownRes.body.data.status).toBe('PAUSED');
     expect(cancelCooldownRes.body.data.cooldownRemainingSec).toBe(0);
 
-    const skip3Res = await request(baseUrl)
-      .post(`/api/autodialer/campaigns/${campaignId}/skip`)
+    // Stop the campaign while Lead #3 is still pending, then restart it with Start Auto Dialer
+    const stopRes = await request(baseUrl)
+      .post(`/api/autodialer/campaigns/${campaignId}/stop`)
       .set('Authorization', `Bearer ${sp1Token}`);
-    expect(skip3Res.status).toBe(200);
-    expect(skip3Res.body.data.status).toBe('COMPLETED');
-    expect(skip3Res.body.data.counts.connected).toBe(1);
-    expect(skip3Res.body.data.counts.completed).toBe(1);
-    expect(skip3Res.body.data.counts.skipped).toBe(1);
-    expect(skip3Res.body.data.counts.remaining).toBe(0);
+    expect(stopRes.status).toBe(200);
+    expect(stopRes.body.data.status).toBe('STOPPED');
+
+    const dispatch3Promise = waitForMessage(
+      deviceWs,
+      (m) => m.type === 'CALL_DISPATCH' && m.payload?.callRequestId !== call1Id && m.payload?.callRequestId !== call2Id
+    );
+    const restartRes = await request(baseUrl)
+      .post(`/api/autodialer/campaigns/${campaignId}/start`)
+      .set('Authorization', `Bearer ${sp1Token}`);
+    expect(restartRes.status).toBe(200);
+    expect(restartRes.body.data.status).toBe('RUNNING');
+
+    const dispatch3 = await dispatch3Promise;
+    const call3Id = dispatch3.payload.callRequestId as string;
+
+    const completedPromise = waitForMessage(
+      clientWs,
+      (m) => m.type === 'AUTO_DIALER_STATE' && m.payload?.status === 'COMPLETED'
+    );
+    deviceWs.send(
+      JSON.stringify({
+        type: 'CALL_STATE_UPDATE',
+        payload: { callRequestId: call3Id, state: 'COMPLETED', durationSeconds: 10 },
+      })
+    );
+    const completedMsg = await completedPromise;
+    expect(completedMsg.payload.counts.connected).toBe(2);
+    expect(completedMsg.payload.counts.completed).toBe(1);
+    expect(completedMsg.payload.counts.remaining).toBe(0);
 
     deviceWs.close();
     clientWs.close();
