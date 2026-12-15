@@ -165,7 +165,13 @@ function formatDuration(sec: number): string {
 
 export function ProgressiveAutoDialerPage() {
   const { user } = useAuth();
-  const { connectedDevice, activeCall, openPairModal } = usePhone();
+  const {
+    connectedDevice,
+    activeCall,
+    openPairModal,
+    autoDialerDispositionMinGapSec,
+    setAutoDialerDispositionMinGapSec,
+  } = usePhone();
   const isManagerOrAdmin = user?.role === 'ADMIN' || user?.role === 'MANAGER';
 
   const [campaigns, setCampaigns] = useState<CampaignSummary[]>([]);
@@ -178,6 +184,7 @@ export function ProgressiveAutoDialerPage() {
   const [bannerMessage, setBannerMessage] = useState('');
 
   const [customGap, setCustomGap] = useState('');
+  const [customDispThreshold, setCustomDispThreshold] = useState('');
   const [liveCountdown, setLiveCountdown] = useState(0);
 
   // Assign / Create modal state
@@ -800,9 +807,74 @@ export function ProgressiveAutoDialerPage() {
                   </option>
                 </select>
               </div>
-              <p className="w-full text-[11px] text-slate-500 dark:text-slate-400">
-                Tip: Setting Gap &gt; 30s automatically opens the Lead Details &amp; Disposition popup after each auto-dialed call.
-              </p>
+
+              <div className="w-full pt-2 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                  <span className="font-semibold text-slate-600 dark:text-slate-300 mr-1">
+                    Auto-open Lead &amp; Disposition Popup:
+                  </span>
+                  {[
+                    { label: 'Always (0s)', value: 0 },
+                    { label: '> 10s', value: 10 },
+                    { label: '> 15s', value: 15 },
+                    { label: '> 30s', value: 30 },
+                    { label: '> 45s', value: 45 },
+                  ].map((opt) => (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      onClick={() => {
+                        setAutoDialerDispositionMinGapSec(opt.value);
+                        setCustomDispThreshold('');
+                      }}
+                      className={`px-2 py-1 rounded-lg text-[11px] font-semibold border transition ${
+                        autoDialerDispositionMinGapSec === opt.value
+                          ? 'bg-emerald-600 border-emerald-600 text-white'
+                          : 'border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const val = Number(customDispThreshold);
+                      if (!Number.isFinite(val) || val < 0 || val > 600) {
+                        setActionError('Popup timing threshold must be between 0 and 600 seconds.');
+                        return;
+                      }
+                      setAutoDialerDispositionMinGapSec(val);
+                      setCustomDispThreshold('');
+                    }}
+                    className="inline-flex items-center gap-1 ml-1"
+                  >
+                    <input
+                      type="number"
+                      min={0}
+                      max={600}
+                      placeholder="Custom > (s)"
+                      value={customDispThreshold}
+                      onChange={(e) => setCustomDispThreshold(e.target.value)}
+                      className="w-28 px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px]"
+                    />
+                    <button
+                      type="submit"
+                      disabled={customDispThreshold === ''}
+                      className="px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 text-[11px] font-semibold hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40"
+                    >
+                      Set
+                    </button>
+                  </form>
+                </div>
+                <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                  {autoDialerDispositionMinGapSec === 0
+                    ? 'Active: Always opens popup for every auto-dialed lead.'
+                    : snapshot.gapSeconds > autoDialerDispositionMinGapSec
+                      ? `Active rule (> ${autoDialerDispositionMinGapSec}s): WILL open popup (gap is ${snapshot.gapSeconds}s).`
+                      : `Active rule (> ${autoDialerDispositionMinGapSec}s): Popup disabled (gap ${snapshot.gapSeconds}s <= ${autoDialerDispositionMinGapSec}s).`}
+                </span>
+              </div>
             </div>
           </div>
 

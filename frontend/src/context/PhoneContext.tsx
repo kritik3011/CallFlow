@@ -61,6 +61,8 @@ interface PhoneContextValue {
   activeCall: ActiveCallSession | null;
   callError: string;
   pairModalOpen: boolean;
+  autoDialerDispositionMinGapSec: number;
+  setAutoDialerDispositionMinGapSec: (seconds: number) => void;
   openPairModal: () => void;
   closePairModal: () => void;
   refreshDevices: () => Promise<void>;
@@ -99,12 +101,62 @@ export function PhoneProvider({ children }: { children: React.ReactNode }) {
   const [activeCall, setActiveCall] = useState<ActiveCallSession | null>(null);
   const [callError, setCallError] = useState('');
   const [pairModalOpen, setPairModalOpen] = useState(false);
+  const [autoDialerDispositionMinGapSec, setAutoDialerDispState] = useState<number>(30);
 
   const wsRef = useRef<WebSocket | null>(null);
   const reconnectTimerRef = useRef<number | null>(null);
   const pingTimerRef = useRef<number | null>(null);
   const reconnectAttemptRef = useRef<number>(0);
   const disconnectTimersRef = useRef<Map<string, number>>(new Map());
+  const dispositionMinGapRef = useRef<number>(30);
+
+  useEffect(() => {
+    dispositionMinGapRef.current = autoDialerDispositionMinGapSec;
+  }, [autoDialerDispositionMinGapSec]);
+
+  const setAutoDialerDispositionMinGapSec = useCallback(
+    (seconds: number) => {
+      const clamped = Math.max(0, Math.min(600, Math.round(Number(seconds) || 0)));
+      dispositionMinGapRef.current = clamped;
+      setAutoDialerDispState(clamped);
+      if (user?.id) {
+        try {
+          localStorage.setItem(`callflow_autodialer_disp_min_gap_${user.id}`, String(clamped));
+        } catch {
+          // ignore storage quota errors
+        }
+      }
+    },
+    [user?.id]
+  );
+
+  useEffect(() => {
+    if (!user?.id) return;
+    const storageKey = `callflow_autodialer_disp_min_gap_${user.id}`;
+    let savedRaw: string | null = null;
+    try {
+      savedRaw = localStorage.getItem(storageKey);
+    } catch {
+      savedRaw = null;
+    }
+    if (savedRaw !== null && Number.isFinite(Number(savedRaw))) {
+      const parsed = Math.max(0, Math.min(600, Math.round(Number(savedRaw))));
+      dispositionMinGapRef.current = parsed;
+      setAutoDialerDispState(parsed);
+      return;
+    }
+    api
+      .get('/settings/app')
+      .then((res) => {
+        const defaultSec = res.data.data?.autoDialerDispositionMinGapSec;
+        if (typeof defaultSec === 'number' && Number.isFinite(defaultSec)) {
+          const parsed = Math.max(0, Math.min(600, Math.round(defaultSec)));
+          dispositionMinGapRef.current = parsed;
+          setAutoDialerDispState(parsed);
+        }
+      })
+      .catch(() => {});
+  }, [user?.id]);
 
   const refreshDevices = useCallback(async () => {
     if (!user) return;
@@ -268,8 +320,10 @@ export function PhoneProvider({ children }: { children: React.ReactNode }) {
             if (p?.callRequestId) {
               const isAutoDialer = Boolean(p.autoDialerCampaignId);
               const gapSec = Number(p.gapSeconds ?? 0);
-              // Open Call Disposition popup for manual calls, or for Auto Dialer calls only when gap > 30s
-              if (!isAutoDialer || gapSec > 30) {
+              const threshold = dispositionMinGapRef.current;
+              const shouldAutoOpenForAutoDialer = threshold === 0 ? true : gapSec > threshold;
+              // Open Call Disposition popup for manual calls, or for Auto Dialer calls matching user's custom gap rule
+              if (!isAutoDialer || shouldAutoOpenForAutoDialer) {
                 setActiveCall({
                   callLogId: p.callRequestId,
                   leadId: p.leadId ?? null,
@@ -416,6 +470,8 @@ export function PhoneProvider({ children }: { children: React.ReactNode }) {
         activeCall,
         callError,
         pairModalOpen,
+        autoDialerDispositionMinGapSec,
+        setAutoDialerDispositionMinGapSec,
         openPairModal: () => setPairModalOpen(true),
         closePairModal: () => setPairModalOpen(false),
         refreshDevices,

@@ -117,6 +117,7 @@ const DEFAULT_APP_PREFS = {
   autoAdvanceQueue: true,
   followUpReminderMinutes: 15,
   requireDispositionNotes: false,
+  autoDialerDispositionMinGapSec: 30,
 };
 
 settingsRouter.get('/app', async (_req: Request, res: Response, next: NextFunction) => {
@@ -140,6 +141,7 @@ const appPrefsSchema = z.object({
   autoAdvanceQueue: z.boolean().optional(),
   followUpReminderMinutes: z.number().int().min(1).max(120).optional(),
   requireDispositionNotes: z.boolean().optional(),
+  autoDialerDispositionMinGapSec: z.number().int().min(0).max(600).optional(),
 });
 
 settingsRouter.put(

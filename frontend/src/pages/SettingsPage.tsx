@@ -30,7 +30,7 @@ interface PipelineStage {
 export function SettingsPage() {
   const { user } = useAuth();
   const { darkMode, toggleDarkMode } = useTheme();
-  const { connectedDevice, devices, openPairModal } = usePhone();
+  const { connectedDevice, devices, openPairModal, setAutoDialerDispositionMinGapSec } = usePhone();
 
   const isAdmin = user?.role === 'ADMIN';
   const canEditSettings = user?.role === 'ADMIN' || user?.role === 'MANAGER';
@@ -45,6 +45,7 @@ export function SettingsPage() {
     autoAdvanceQueue: true,
     followUpReminderMinutes: 15,
     requireDispositionNotes: false,
+    autoDialerDispositionMinGapSec: 30,
   });
 
   const [recordingPolicy, setRecordingPolicy] = useState({
@@ -86,6 +87,7 @@ export function SettingsPage() {
     setMessage('');
     try {
       await api.put('/settings/app', prefs);
+      setAutoDialerDispositionMinGapSec(prefs.autoDialerDispositionMinGapSec);
       setMessage('Application preferences saved.');
     } catch (err) {
       setError(getApiErrorMessage(err, 'Unable to save preferences'));
@@ -238,7 +240,7 @@ export function SettingsPage() {
           </button>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           <div>
             <label className="block text-xs font-semibold mb-1">Workspace / Team Name</label>
             <input
@@ -268,6 +270,21 @@ export function SettingsPage() {
               onChange={(e) => setPrefs({ ...prefs, followUpReminderMinutes: Number(e.target.value) || 15 })}
               className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
             />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold mb-1">Auto-Dialer Disposition Popup Min Gap (sec)</label>
+            <input
+              disabled={!canEditSettings}
+              type="number"
+              min={0}
+              max={600}
+              value={prefs.autoDialerDispositionMinGapSec ?? 30}
+              onChange={(e) =>
+                setPrefs({ ...prefs, autoDialerDispositionMinGapSec: Math.max(0, Number(e.target.value) || 0) })
+              }
+              className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
+            />
+            <span className="text-[10px] text-slate-400">Open popup when gap &gt; X sec (0 = always open)</span>
           </div>
         </div>
 
