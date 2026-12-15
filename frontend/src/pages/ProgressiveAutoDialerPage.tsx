@@ -800,6 +800,9 @@ export function ProgressiveAutoDialerPage() {
                   </option>
                 </select>
               </div>
+              <p className="w-full text-[11px] text-slate-500 dark:text-slate-400">
+                Tip: Setting Gap &gt; 30s automatically opens the Lead Details &amp; Disposition popup after each auto-dialed call.
+              </p>
             </div>
           </div>
 

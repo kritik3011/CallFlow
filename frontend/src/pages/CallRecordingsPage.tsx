@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { api, getApiErrorMessage } from '../api/client';
 import { useAuth } from '../context/AuthContext';
+import { usePhone } from '../context/PhoneContext';
 import { RecordingPlayer } from '../components/RecordingPlayer';
 import { downloadApiFile } from '../utils/download';
 import {
@@ -47,6 +48,7 @@ const LEAD_STATUS_OPTIONS = ['NEW', 'CONTACTED', 'INTERESTED', 'FOLLOW_UP', 'UNR
 
 export function CallRecordingsPage() {
   const { user } = useAuth();
+  const { connectedDevice } = usePhone();
   const isAdmin = user?.role === 'ADMIN';
   const canViewAll = user?.role === 'ADMIN' || user?.role === 'MANAGER' || user?.canViewAllLeads;
 
@@ -203,6 +205,36 @@ export function CallRecordingsPage() {
 
   return (
     <div className="space-y-6">
+      {/* Android Companion Recording Diagnostics */}
+      {connectedDevice && (() => {
+        const cap = connectedDevice.recordingCapabilityJson;
+        const perms = connectedDevice.permissionsJson;
+        const consentOk = cap?.consentConfirmed !== false;
+        const audioPermOk = perms ? Boolean(perms.readMediaAudio) : cap?.hasMediaPermission !== false;
+        const mode = cap?.mode;
+        const isReady = consentOk && audioPermOk && mode === 'OEM_DIALER_SYNC';
+        return (
+          <div
+            className={`px-4 py-3 rounded-2xl border text-xs flex flex-wrap items-center justify-between gap-2 ${
+              isReady
+                ? 'bg-emerald-50 dark:bg-emerald-500/10 border-emerald-200 dark:border-emerald-500/30 text-emerald-800 dark:text-emerald-300'
+                : 'bg-amber-50 dark:bg-amber-500/10 border-amber-200 dark:border-amber-500/30 text-amber-800 dark:text-amber-200'
+            }`}
+          >
+            <div>
+              <strong>Phone Recording Sync ({connectedDevice.deviceName}): </strong>
+              {!consentOk
+                ? 'Participant Consent switch is OFF inside CallFlow Companion on your phone. Open the Android app and turn it ON.'
+                : !audioPermOk
+                  ? 'Media Audio permission is missing in CallFlow Companion. Tap "Allow Call Recording Sync" inside the Android app.'
+                  : mode === 'OEM_DIALER_SYNC'
+                    ? cap?.note || 'Active — syncing verified OEM call recordings automatically.'
+                    : 'No OEM call recording folder detected yet. In your phone Dialer Settings, enable "Record calls → Auto record calls" (Android restricts third-party apps from direct cellular recording).'}
+            </div>
+          </div>
+        );
+      })()}
+
       {/* KPI Summary Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4">

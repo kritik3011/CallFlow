@@ -233,6 +233,7 @@ describe('SIM-Based Progressive Auto Dialer Module', () => {
 
     // 3. Start Auto Dialer -> Lead #1 dispatched to Android device with simSlot 0
     const dispatch1Promise = waitForMessage(deviceWs, (m) => m.type === 'CALL_DISPATCH');
+    const callStarted1Promise = waitForMessage(clientWs, (m) => m.type === 'CALL_STARTED');
     const startRes = await request(baseUrl)
       .post(`/api/autodialer/campaigns/${campaignId}/start`)
       .set('Authorization', `Bearer ${sp1Token}`);
@@ -244,6 +245,10 @@ describe('SIM-Based Progressive Auto Dialer Module', () => {
     expect(dispatch1.payload.simSlot).toBe(0);
     expect(dispatch1.payload.autoDialerCampaignId).toBe(campaignId);
     const call1Id = dispatch1.payload.callRequestId as string;
+
+    const callStarted1 = await callStarted1Promise;
+    expect(callStarted1.payload.autoDialerCampaignId).toBe(campaignId);
+    expect(callStarted1.payload.gapSeconds).toBe(3);
 
     // 4. Safety invariant: Next Lead and Skip MUST fail with 409 CALL_IN_PROGRESS while Call #1 is active
     const blockedNext = await request(baseUrl)

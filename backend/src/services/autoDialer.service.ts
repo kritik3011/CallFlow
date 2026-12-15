@@ -451,7 +451,9 @@ async function dialNextLeadUnlocked(campaignId: string, throwOnNoDevice = true) 
       state: callLog.state,
       dataSource: callLog.dataSource,
       startedAt: callLog.startedAt,
+      deviceName: connectedDevice.deviceName,
       autoDialerCampaignId: campaign.id,
+      gapSeconds: campaign.gapSeconds,
     },
   });
 

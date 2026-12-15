@@ -17,6 +17,13 @@ export interface PairedDeviceInfo {
   isConnected: boolean;
   isInCall?: boolean;
   simAccounts?: SimAccountInfo[];
+  permissionsJson?: Record<string, boolean> | null;
+  recordingCapabilityJson?: {
+    mode?: string;
+    note?: string;
+    hasMediaPermission?: boolean;
+    consentConfirmed?: boolean;
+  } | null;
   lastSeenAt?: string | null;
   batteryLevel?: number | null;
   networkType?: string | null;
@@ -32,6 +39,8 @@ export interface ActiveCallSession {
   startedAt: string;
   durationSeconds: number;
   deviceName?: string | null;
+  autoDialerCampaignId?: string | null;
+  gapSeconds?: number | null;
   note?: string;
 }
 
@@ -192,6 +201,8 @@ export function PhoneProvider({ children }: { children: React.ReactNode }) {
               status: PairedDeviceInfo['status'];
               isInCall?: boolean;
               simAccounts?: SimAccountInfo[];
+              permissionsJson?: PairedDeviceInfo['permissionsJson'];
+              recordingCapabilityJson?: PairedDeviceInfo['recordingCapabilityJson'];
               batteryLevel?: number | null;
               networkType?: string | null;
               lastSeenAt?: string;
@@ -241,6 +252,8 @@ export function PhoneProvider({ children }: { children: React.ReactNode }) {
                       isConnected: isNowConnected,
                       isInCall: p.isInCall !== undefined ? Boolean(p.isInCall) : d.isInCall,
                       simAccounts: Array.isArray(p.simAccounts) ? p.simAccounts : d.simAccounts,
+                      permissionsJson: p.permissionsJson !== undefined ? p.permissionsJson : d.permissionsJson,
+                      recordingCapabilityJson: p.recordingCapabilityJson !== undefined ? p.recordingCapabilityJson : d.recordingCapabilityJson,
                       batteryLevel: p.batteryLevel !== undefined ? p.batteryLevel : d.batteryLevel,
                       networkType: p.networkType !== undefined ? p.networkType : d.networkType,
                       lastSeenAt: p.lastSeenAt ?? d.lastSeenAt,
@@ -250,7 +263,30 @@ export function PhoneProvider({ children }: { children: React.ReactNode }) {
             });
           } else if (msg.type === 'AUTO_DIALER_STATE' && msg.payload) {
             window.dispatchEvent(new CustomEvent('callflow:autodialer-updated', { detail: msg.payload }));
-          } else if (msg.type === 'CALL_STARTED' || msg.type === 'DASHBOARD_RESET') {
+          } else if (msg.type === 'CALL_STARTED') {
+            const p = msg.payload;
+            if (p?.callRequestId) {
+              const isAutoDialer = Boolean(p.autoDialerCampaignId);
+              const gapSec = Number(p.gapSeconds ?? 0);
+              // Open Call Disposition popup for manual calls, or for Auto Dialer calls only when gap > 30s
+              if (!isAutoDialer || gapSec > 30) {
+                setActiveCall({
+                  callLogId: p.callRequestId,
+                  leadId: p.leadId ?? null,
+                  leadName: p.leadName || 'Lead',
+                  phoneNumber: p.phoneNumber || '',
+                  state: p.state || 'INITIATED',
+                  dataSource: p.dataSource || 'TELEPHONY_CALLBACK',
+                  startedAt: p.startedAt || new Date().toISOString(),
+                  durationSeconds: 0,
+                  deviceName: p.deviceName ?? null,
+                  autoDialerCampaignId: p.autoDialerCampaignId ?? null,
+                  gapSeconds: isAutoDialer ? gapSec : null,
+                });
+              }
+            }
+            window.dispatchEvent(new CustomEvent('callflow:call-updated'));
+          } else if (msg.type === 'DASHBOARD_RESET') {
             window.dispatchEvent(new CustomEvent('callflow:call-updated'));
           } else if (msg.type === 'CALL_STATE_UPDATE' && msg.payload?.callRequestId) {
             setActiveCall((prev) => {

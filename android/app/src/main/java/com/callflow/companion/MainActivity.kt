@@ -104,6 +104,18 @@ class MainActivity : AppCompatActivity() {
         switchRecordingConsent.isChecked = CallRecordingHelper.getConsentEnabled(this)
         switchRecordingConsent.setOnCheckedChangeListener { _, isChecked ->
             CallRecordingHelper.setConsentEnabled(this, isChecked)
+            if (isChecked && !CallRecordingHelper.hasAudioStoragePermission(this)) {
+                val audioPerm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    Manifest.permission.READ_MEDIA_AUDIO
+                } else {
+                    Manifest.permission.READ_EXTERNAL_STORAGE
+                }
+                requestPermissions.launch(arrayOf(audioPerm))
+            }
+            if (prefs.isPaired()) {
+                val svc = Intent(this, CallFlowService::class.java).apply { action = CallFlowService.ACTION_RECONNECT }
+                ContextCompat.startForegroundService(this, svc)
+            }
             updatePermissionSummary()
         }
 
@@ -284,7 +296,8 @@ class MainActivity : AppCompatActivity() {
         switchRecordingConsent.isChecked = consentOk
 
         tvRecordingStatus.text = "Recording Sync: ${capability.mode} • ${capability.note}" +
-            if (queuedCount > 0) "\nEncrypted Upload Queue: $queuedCount pending upload(s)" else ""
+            (if (!consentOk) "\nAction needed: Turn ON 'Participant Consent Confirmed' above so recordings upload." else "") +
+            (if (queuedCount > 0) "\nEncrypted Upload Queue: $queuedCount pending upload(s)" else "")
 
         tvPermSummary.text = buildString {
             append("• Direct Auto-Call (No extra tap on phone): ${if (callPhoneOk && autoCallOn) "Active" else if (callPhoneOk) "Paused (Dialer only)" else "Tap Allow Direct Auto-Call above"}\n")

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   AlertTriangle,
   CalendarClock,
@@ -25,6 +25,16 @@ const OUTCOMES = [
 
 const CALL_STEPS = ['INITIATED', 'DIALER_OPENED', 'RINGING', 'ANSWERED', 'COMPLETED'];
 
+interface LeadDetailBrief {
+  status?: string;
+  city?: string | null;
+  notes?: string | null;
+  lastCallOutcome?: string | null;
+  callCount?: number;
+  course?: { name: string } | null;
+  source?: { name: string } | null;
+}
+
 export function CallDispositionModal() {
   const { activeCall, clearActiveCall, callError, clearCallError, openPairModal } = usePhone();
 
@@ -35,6 +45,31 @@ export function CallDispositionModal() {
   const [manualDuration, setManualDuration] = useState('0');
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState('');
+  const [leadInfo, setLeadInfo] = useState<LeadDetailBrief | null>(null);
+
+  useEffect(() => {
+    setOutcome('INTERESTED');
+    setNotes('');
+    setFollowUpAt('');
+    setPriority('MEDIUM');
+    setManualDuration('0');
+    setSaveError('');
+    setLeadInfo(null);
+
+    if (!activeCall?.leadId) return;
+    let cancelled = false;
+    api
+      .get(`/leads/${activeCall.leadId}`)
+      .then((res) => {
+        if (!cancelled) {
+          setLeadInfo(res.data.data ?? null);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [activeCall?.callLogId, activeCall?.leadId]);
 
   if (!activeCall && !callError) return null;
 
@@ -173,11 +208,35 @@ export function CallDispositionModal() {
 
           <p className="text-[11px] text-slate-500 dark:text-slate-400">
             {activeCall.state === 'INITIATED' || activeCall.state === 'DIALER_OPENED'
-              ? 'Number sent to your Android dialer. Tap Call on your phone to place the call, then save the outcome below once finished.'
+              ? 'Number sent to your Android dialer. Save the outcome below once finished.'
               : activeCall.dataSource === 'ANDROID_CALL_LOG'
                 ? `Verified from Android Call Log (${activeCall.durationSeconds}s).`
                 : 'Save the call disposition below to update the lead pipeline.'}
           </p>
+
+          {leadInfo && (
+            <div className="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[11px] space-y-1">
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-slate-600 dark:text-slate-300">
+                <span>
+                  Course: <strong>{leadInfo.course?.name ?? '—'}</strong>
+                </span>
+                <span>
+                  Source: <strong>{leadInfo.source?.name ?? '—'}</strong>
+                </span>
+                <span>
+                  Status: <strong>{leadInfo.status ?? '—'}</strong>
+                </span>
+                {leadInfo.lastCallOutcome && (
+                  <span>
+                    Prev Outcome: <strong>{leadInfo.lastCallOutcome.replace(/_/g, ' ')}</strong>
+                  </span>
+                )}
+              </div>
+              {leadInfo.notes && (
+                <p className="text-slate-500 dark:text-slate-400 line-clamp-2">Notes: {leadInfo.notes}</p>
+              )}
+            </div>
+          )}
         </div>
 
         {/* Disposition Form */}

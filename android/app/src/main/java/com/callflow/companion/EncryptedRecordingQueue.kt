@@ -22,6 +22,7 @@ data class QueuedRecordingItem(
     val queueId: String,
     val callRequestId: String,
     val originalFileName: String,
+    val mimeType: String,
     val encryptedFilePath: String,
     val sha256: String,
     val durationSeconds: Int,
@@ -81,6 +82,7 @@ object EncryptedRecordingQueue {
                     queueId = obj.optString("queueId"),
                     callRequestId = obj.optString("callRequestId"),
                     originalFileName = obj.optString("originalFileName"),
+                    mimeType = obj.optString("mimeType", "audio/mp4"),
                     encryptedFilePath = obj.optString("encryptedFilePath"),
                     sha256 = obj.optString("sha256"),
                     durationSeconds = obj.optInt("durationSeconds", 0),
@@ -103,6 +105,7 @@ object EncryptedRecordingQueue {
                 put("queueId", item.queueId)
                 put("callRequestId", item.callRequestId)
                 put("originalFileName", item.originalFileName)
+                put("mimeType", item.mimeType)
                 put("encryptedFilePath", item.encryptedFilePath)
                 put("sha256", item.sha256)
                 put("durationSeconds", item.durationSeconds)
@@ -138,6 +141,7 @@ object EncryptedRecordingQueue {
         val encFile = File(queueDir(context), "$queueId.enc")
         if (encFile.exists()) encFile.delete()
 
+        val inputStream = located.openInputStream(context) ?: return null
         val digest = MessageDigest.getInstance("SHA-256")
         val encryptedFile = EncryptedFile.Builder(
             context.applicationContext,
@@ -146,7 +150,7 @@ object EncryptedRecordingQueue {
             EncryptedFile.FileEncryptionScheme.AES256_GCM_HKDF_4KB
         ).build()
 
-        located.file.inputStream().use { input ->
+        inputStream.use { input ->
             encryptedFile.openFileOutput().use { output ->
                 val buf = ByteArray(16 * 1024)
                 while (true) {
@@ -162,7 +166,8 @@ object EncryptedRecordingQueue {
         val item = QueuedRecordingItem(
             queueId = queueId,
             callRequestId = callRequestId,
-            originalFileName = located.file.name,
+            originalFileName = located.displayName,
+            mimeType = located.mimeType,
             encryptedFilePath = encFile.absolutePath,
             sha256 = sha256,
             durationSeconds = located.durationSeconds,
@@ -231,7 +236,7 @@ object EncryptedRecordingQueue {
                         .addFormDataPart(
                             "file",
                             item.originalFileName,
-                            decryptedBytes.toRequestBody("audio/mp4".toMediaType())
+                            decryptedBytes.toRequestBody(item.mimeType.ifBlank { "audio/mp4" }.toMediaType())
                         )
 
                     if (item.sampleRate != null) {

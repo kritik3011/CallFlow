@@ -22,6 +22,7 @@ interface ConnectedDeviceSocket {
   networkType?: string | null;
   isInCall?: boolean;
   simAccounts?: SimAccountInfo[];
+  capabilityKey?: string;
   lastSeenAt: Date;
 }
 
@@ -388,7 +389,14 @@ async function handleDeviceMessage(conn: ConnectedDeviceSocket, raw: string) {
 
     sendJson(conn.socket, { type: 'HEARTBEAT_ACK', timestamp: conn.lastSeenAt.toISOString() });
     const simChanged = prevSimKey !== JSON.stringify(conn.simAccounts ?? []);
-    if (prevBattery !== conn.batteryLevel || prevNetwork !== conn.networkType || prevInCall !== conn.isInCall || simChanged) {
+    const nextCapKey = JSON.stringify({
+      p: payload.permissions ?? null,
+      c: payload.recordingCapability ?? null,
+    });
+    const capChanged = conn.capabilityKey !== nextCapKey;
+    conn.capabilityKey = nextCapKey;
+
+    if (prevBattery !== conn.batteryLevel || prevNetwork !== conn.networkType || prevInCall !== conn.isInCall || simChanged || capChanged) {
       broadcastToUserClients(conn.userId, {
         type: 'DEVICE_STATUS',
         payload: {
@@ -399,6 +407,8 @@ async function handleDeviceMessage(conn: ConnectedDeviceSocket, raw: string) {
           networkType: conn.networkType,
           isInCall: conn.isInCall ?? false,
           simAccounts: conn.simAccounts ?? [],
+          ...(payload.permissions ? { permissionsJson: payload.permissions } : {}),
+          ...(payload.recordingCapability ? { recordingCapabilityJson: payload.recordingCapability } : {}),
           lastSeenAt: conn.lastSeenAt.toISOString(),
         },
       });

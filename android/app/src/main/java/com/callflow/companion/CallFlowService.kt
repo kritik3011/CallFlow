@@ -628,7 +628,8 @@ class CallFlowService : Service() {
         callRequestId: String,
         phone: String,
         startedAtMs: Long,
-        endedAtMs: Long
+        endedAtMs: Long,
+        attempt: Int = 1
     ) {
         val capability = CallRecordingHelper.detectCapability(this)
         val consentOk = CallRecordingHelper.getConsentEnabled(this)
@@ -683,17 +684,43 @@ class CallFlowService : Service() {
                     if (isConnected) "Connected to desktop" else "Reconnecting to desktop..."
                 )
             }
-        } else {
-            sendWsEvent(
-                "RECORDING_STATUS",
-                JSONObject().apply {
-                    put("callRequestId", callRequestId)
-                    put("status", if (capability.mode == "OEM_DIALER_SYNC") "UNAVAILABLE" else "NOT_SUPPORTED")
-                    put("consentObtained", true)
-                    put("capabilityNote", capability.note)
-                }
-            )
+            return
         }
+
+        // OEM dialers (Samsung OneUI / Xiaomi / Vivo) often take 4-15s after hangup to flush .m4a to MediaStore
+        if (attempt < 4) {
+            if (attempt == 1 && capability.mode == "OEM_DIALER_SYNC") {
+                sendWsEvent(
+                    "RECORDING_STATUS",
+                    JSONObject().apply {
+                        put("callRequestId", callRequestId)
+                        put("status", "PROCESSING")
+                        put("consentObtained", true)
+                        put("consentMethod", "PRE_CALL_IN_APP_CONFIRMATION")
+                        put("capabilityNote", "Waiting for OEM call recording file to finalize...")
+                    }
+                )
+            }
+            val retryDelayMs = when (attempt) {
+                1 -> 4_000L
+                2 -> 6_000L
+                else -> 8_000L
+            }
+            mainHandler.postDelayed({
+                processRecordingAfterCall(callRequestId, phone, startedAtMs, endedAtMs, attempt + 1)
+            }, retryDelayMs)
+            return
+        }
+
+        sendWsEvent(
+            "RECORDING_STATUS",
+            JSONObject().apply {
+                put("callRequestId", callRequestId)
+                put("status", if (capability.mode == "OEM_DIALER_SYNC") "UNAVAILABLE" else "NOT_SUPPORTED")
+                put("consentObtained", true)
+                put("capabilityNote", capability.note)
+            }
+        )
     }
 
     private fun sendHeartbeat() {
