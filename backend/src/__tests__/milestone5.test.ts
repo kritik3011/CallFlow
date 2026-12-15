@@ -254,11 +254,40 @@ describe('Milestone 5: Follow-ups, Analytics, Team RBAC, Pipeline Settings & Bac
     expect(summaryAfterReset.body.data.callsCompletedToday).toBe(0);
     expect(summaryAfterReset.body.data.totalLeads).toBeGreaterThanOrEqual(1);
 
-    // 7. Delete All Leads (Salesperson blocked, Admin deletes all leads)
+    // 7. Delete All Leads (Admin only: Salesperson & Manager blocked; Admin can delete specific employee's leads or all leads)
     const forbiddenDelAll = await request(app)
       .delete('/api/leads/all')
       .set('Authorization', `Bearer ${salesToken}`);
     expect(forbiddenDelAll.status).toBe(403);
+
+    // Assign lead to salesperson, create another unassigned lead, delete only salesperson's leads first
+    await prisma.lead.update({
+      where: { id: leadId },
+      data: { assignedToId: salesUserId },
+    });
+    const extraLeadRes = await request(app)
+      .post('/api/leads')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        name: 'Keep Unassigned Lead',
+        phone: '9811122233',
+        courseName: 'Data Science',
+        sourceName: 'Referral',
+      });
+    expect(extraLeadRes.status).toBe(201);
+
+    const delEmpRes = await request(app)
+      .delete(`/api/leads/all?assignedToId=${salesUserId}`)
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(delEmpRes.status).toBe(200);
+    expect(delEmpRes.body.data.deletedCount).toBe(1);
+    expect(delEmpRes.body.data.scope).toBe('EMPLOYEE');
+
+    const remainingSummary = await request(app)
+      .get('/api/leads/summary')
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(remainingSummary.status).toBe(200);
+    expect(remainingSummary.body.data.totalLeads).toBeGreaterThanOrEqual(1);
 
     const delAllRes = await request(app)
       .delete('/api/leads/all')

@@ -65,7 +65,11 @@ function buildLeadQueryOptions(user: Express.Request['user'], query: Request['qu
     assignedToId &&
     (user!.role === UserRole.ADMIN || user!.role === UserRole.MANAGER || user!.canViewAllLeads)
   ) {
-    andFilters.push({ assignedToId });
+    if (assignedToId === 'UNASSIGNED') {
+      andFilters.push({ assignedToId: null });
+    } else if (assignedToId !== 'ALL') {
+      andFilters.push({ assignedToId });
+    }
   }
   if (pendingOnly) {
     andFilters.push({ callCount: 0 });
@@ -441,23 +445,88 @@ leadsRouter.post('/', async (req: Request, res: Response, next: NextFunction) =>
 
 leadsRouter.delete(
   '/all',
-  requireRole(UserRole.ADMIN, UserRole.MANAGER),
+  requireRole(UserRole.ADMIN),
   async (req: Request, res: Response, next: NextFunction) => {
     try {
+      const rawAssignee =
+        typeof req.query.assignedToId === 'string'
+          ? req.query.assignedToId.trim()
+          : typeof req.body?.assignedToId === 'string'
+            ? req.body.assignedToId.trim()
+            : '';
+
+      let targetUser: { id: string; name: string } | null = null;
+      let scope: 'ALL' | 'UNASSIGNED' | 'EMPLOYEE' = 'ALL';
+      let scopeLabel = 'all leads across the CRM';
+
+      if (rawAssignee === 'UNASSIGNED') {
+        scope = 'UNASSIGNED';
+        scopeLabel = 'unassigned leads';
+      } else if (rawAssignee && rawAssignee !== 'ALL') {
+        targetUser = await prisma.user.findUnique({
+          where: { id: rawAssignee },
+          select: { id: true, name: true },
+        });
+        if (!targetUser) {
+          throw new AppError('Selected employee not found', 404, 'USER_NOT_FOUND');
+        }
+        scope = 'EMPLOYEE';
+        scopeLabel = `${targetUser.name}'s leads`;
+      }
+
       const deletedCount = await prisma.$transaction(
         async (tx) => {
-          await tx.callDisposition.deleteMany({});
-          await tx.followUp.deleteMany({});
-          await tx.leadTag.deleteMany({});
-          await tx.leadAssignment.deleteMany({});
-          await tx.activityLog.deleteMany({ where: { leadId: { not: null } } });
-          const result = await tx.lead.deleteMany({});
+          if (scope === 'ALL') {
+            await tx.autoDialerItem.deleteMany({});
+            await tx.callDisposition.deleteMany({});
+            await tx.followUp.deleteMany({});
+            await tx.leadTag.deleteMany({});
+            await tx.leadAssignment.deleteMany({});
+            await tx.activityLog.deleteMany({ where: { leadId: { not: null } } });
+            const result = await tx.lead.deleteMany({});
+
+            await tx.activityLog.create({
+              data: {
+                userId: req.user!.id,
+                actionType: 'LEADS_CLEARED',
+                title: `Admin deleted all ${result.count} leads`,
+              },
+            });
+
+            return result.count;
+          }
+
+          const leadWhere: Prisma.LeadWhereInput =
+            scope === 'UNASSIGNED' ? { assignedToId: null } : { assignedToId: targetUser!.id };
+
+          const targetLeads = await tx.lead.findMany({
+            where: leadWhere,
+            select: { id: true },
+          });
+          const leadIds = targetLeads.map((l) => l.id);
+
+          if (leadIds.length === 0) {
+            return 0;
+          }
+
+          await tx.autoDialerItem.deleteMany({ where: { leadId: { in: leadIds } } });
+          await tx.callDisposition.deleteMany({ where: { leadId: { in: leadIds } } });
+          await tx.followUp.deleteMany({ where: { leadId: { in: leadIds } } });
+          await tx.leadTag.deleteMany({ where: { leadId: { in: leadIds } } });
+          await tx.leadAssignment.deleteMany({ where: { leadId: { in: leadIds } } });
+          await tx.activityLog.deleteMany({ where: { leadId: { in: leadIds } } });
+          const result = await tx.lead.deleteMany({ where: { id: { in: leadIds } } });
 
           await tx.activityLog.create({
             data: {
               userId: req.user!.id,
               actionType: 'LEADS_CLEARED',
-              title: `Deleted all ${result.count} leads`,
+              title: `Admin deleted ${result.count} leads (${scopeLabel})`,
+              metadata: {
+                scope,
+                assignedToId: targetUser?.id ?? null,
+                deletedCount: result.count,
+              },
             },
           });
 
@@ -468,10 +537,16 @@ leadsRouter.delete(
 
       broadcastToUserClients(req.user!.id, {
         type: 'DASHBOARD_RESET',
-        payload: { deletedLeads: deletedCount },
+        payload: { deletedLeads: deletedCount, scope },
       });
+      if (targetUser && targetUser.id !== req.user!.id) {
+        broadcastToUserClients(targetUser.id, {
+          type: 'DASHBOARD_RESET',
+          payload: { deletedLeads: deletedCount, scope },
+        });
+      }
 
-      res.json({ success: true, data: { deletedCount } });
+      res.json({ success: true, data: { deletedCount, scope, scopeLabel } });
     } catch (err) {
       next(err);
     }

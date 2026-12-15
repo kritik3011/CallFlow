@@ -58,7 +58,8 @@ export function LeadsPage() {
   const navigate = useNavigate();
   const { user } = useAuth();
   const { startCall, connectedDevice, openPairModal } = usePhone();
-  const canDeleteAll = user?.role === 'ADMIN' || user?.role === 'MANAGER';
+  const isAdmin = user?.role === 'ADMIN';
+  const isManagerOrAdmin = user?.role === 'ADMIN' || user?.role === 'MANAGER';
 
   const [leads, setLeads] = useState<LeadItem[]>([]);
   const [catalogs, setCatalogs] = useState<Catalogs>({ courses: [], sources: [] });
@@ -66,6 +67,7 @@ export function LeadsPage() {
   const [statusFilter, setStatusFilter] = useState('');
   const [courseFilter, setCourseFilter] = useState('');
   const [sourceFilter, setSourceFilter] = useState('');
+  const [employeeFilter, setEmployeeFilter] = useState('');
   const [dateFrom, setDateFrom] = useState('');
   const [followUpFilter, setFollowUpFilter] = useState('');
   const [sortBy, setSortBy] = useState('createdAt');
@@ -92,6 +94,7 @@ export function LeadsPage() {
   const [selectedLeadId, setSelectedLeadId] = useState<string | null>(null);
   const [showAdd, setShowAdd] = useState(false);
   const [showDeleteAllModal, setShowDeleteAllModal] = useState(false);
+  const [deleteTargetScope, setDeleteTargetScope] = useState<string>('ALL');
   const [deletingAll, setDeletingAll] = useState(false);
   const [deleteAllError, setDeleteAllError] = useState('');
   const [exportingExcel, setExportingExcel] = useState(false);
@@ -120,6 +123,7 @@ export function LeadsPage() {
           status: statusFilter || undefined,
           courseId: courseFilter || undefined,
           sourceId: sourceFilter || undefined,
+          assignedToId: employeeFilter || undefined,
           dateFrom: dateFrom || undefined,
           followUpDate: followUpFilter || undefined,
           sortBy,
@@ -144,17 +148,28 @@ export function LeadsPage() {
         });
       })
       .catch(() => {});
-  }, []);
+    if (isManagerOrAdmin) {
+      api
+        .get('/team/users')
+        .then((res) => {
+          const list = (res.data.data?.users ?? res.data.data ?? []).filter(
+            (u: { isActive: boolean }) => u.isActive
+          );
+          setSalespeople(list);
+        })
+        .catch(() => {});
+    }
+  }, [isManagerOrAdmin]);
 
   useEffect(() => {
     loadLeads(page);
-  }, [page, statusFilter, courseFilter, sourceFilter, dateFrom, followUpFilter, sortBy, sortOrder]);
+  }, [page, statusFilter, courseFilter, sourceFilter, employeeFilter, dateFrom, followUpFilter, sortBy, sortOrder]);
 
   useEffect(() => {
     const onCallUpdated = () => loadLeads(page);
     window.addEventListener('callflow:call-updated', onCallUpdated);
     return () => window.removeEventListener('callflow:call-updated', onCallUpdated);
-  }, [page, search, statusFilter, courseFilter, sourceFilter, dateFrom, followUpFilter, sortBy, sortOrder]);
+  }, [page, search, statusFilter, courseFilter, sourceFilter, employeeFilter, dateFrom, followUpFilter, sortBy, sortOrder]);
 
   const toggleSort = (field: string) => {
     if (sortBy === field) {
@@ -186,7 +201,7 @@ export function LeadsPage() {
     setAssignDialerError('');
     setDialerForm((prev) => ({ ...prev, salespersonId: prev.salespersonId || user?.id || '' }));
     setShowDialerAssignModal(true);
-    if (canDeleteAll && salespeople.length === 0) {
+    if (isManagerOrAdmin && salespeople.length === 0) {
       api
         .get('/team/users')
         .then((res) => {
@@ -207,7 +222,7 @@ export function LeadsPage() {
     try {
       const res = await api.post('/autodialer/campaigns', {
         name: dialerForm.name.trim() || undefined,
-        salespersonId: canDeleteAll ? dialerForm.salespersonId || user?.id : user?.id,
+        salespersonId: isManagerOrAdmin ? dialerForm.salespersonId || user?.id : user?.id,
         leadIds: selectedLeadIds,
         gapSeconds: dialerForm.gapSeconds,
         allowDuplicateLeads: !dialerForm.preventDuplicates,
@@ -261,16 +276,23 @@ export function LeadsPage() {
     setDeletingAll(true);
     setDeleteAllError('');
     try {
-      const res = await api.delete('/leads/all');
+      const res = await api.delete('/leads/all', {
+        params:
+          deleteTargetScope && deleteTargetScope !== 'ALL'
+            ? { assignedToId: deleteTargetScope }
+            : undefined,
+      });
       const count = res.data.data?.deletedCount ?? 0;
+      const scopeLabel = res.data.data?.scopeLabel ?? 'leads';
       setShowDeleteAllModal(false);
       setSelectedLeadId(null);
+      setSelectedLeadIds([]);
       setPage(1);
-      setBannerMessage(`Deleted ${count.toLocaleString()} leads. You can now upload a fresh Excel sheet.`);
+      setBannerMessage(`Deleted ${count.toLocaleString()} leads (${scopeLabel}).`);
       await loadLeads(1);
       window.dispatchEvent(new CustomEvent('callflow:call-updated'));
     } catch (err) {
-      setDeleteAllError(getApiErrorMessage(err, 'Unable to delete all leads'));
+      setDeleteAllError(getApiErrorMessage(err, 'Unable to delete leads'));
     } finally {
       setDeletingAll(false);
     }
@@ -285,6 +307,7 @@ export function LeadsPage() {
         status: statusFilter || undefined,
         courseId: courseFilter || undefined,
         sourceId: sourceFilter || undefined,
+        assignedToId: employeeFilter || undefined,
         dateFrom: dateFrom || undefined,
         followUpDate: followUpFilter || undefined,
         sortBy,
@@ -406,14 +429,15 @@ export function LeadsPage() {
             <Plus className="w-4 h-4" />
             <span>Add Lead</span>
           </button>
-          {canDeleteAll && (
+          {isAdmin && (
             <button
-              disabled={totalCount === 0}
+              type="button"
               onClick={() => {
                 setDeleteAllError('');
+                setDeleteTargetScope(employeeFilter || 'ALL');
                 setShowDeleteAllModal(true);
               }}
-              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border border-rose-300 dark:border-rose-500/40 text-rose-700 dark:text-rose-300 text-sm font-semibold hover:bg-rose-50 dark:hover:bg-rose-500/10 disabled:opacity-40"
+              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border border-rose-300 dark:border-rose-500/40 text-rose-700 dark:text-rose-300 text-sm font-semibold hover:bg-rose-50 dark:hover:bg-rose-500/10"
             >
               <Trash2 className="w-4 h-4" />
               <span>Delete All Leads</span>
@@ -424,7 +448,7 @@ export function LeadsPage() {
 
       {/* Filters Panel */}
       {showFilters && (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3 p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
           <select
             value={statusFilter}
             onChange={(e) => {
@@ -487,6 +511,25 @@ export function LeadsPage() {
             <option value="upcoming">Upcoming Follow-ups</option>
           </select>
 
+          {isManagerOrAdmin && (
+            <select
+              value={employeeFilter}
+              onChange={(e) => {
+                setEmployeeFilter(e.target.value);
+                setPage(1);
+              }}
+              className="px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
+            >
+              <option value="">All Employees</option>
+              <option value="UNASSIGNED">Unassigned Leads</option>
+              {salespeople.map((sp) => (
+                <option key={sp.id} value={sp.id}>
+                  {sp.name} ({sp.role})
+                </option>
+              ))}
+            </select>
+          )}
+
           <div className="flex gap-2">
             <input
               type="date"
@@ -504,6 +547,7 @@ export function LeadsPage() {
                 setStatusFilter('');
                 setCourseFilter('');
                 setSourceFilter('');
+                setEmployeeFilter('');
                 setFollowUpFilter('');
                 setDateFrom('');
                 setSearch('');
@@ -689,8 +733,8 @@ export function LeadsPage() {
         onUpdated={() => loadLeads(page)}
       />
 
-      {/* Delete All Leads Confirmation Modal */}
-      {showDeleteAllModal && (
+      {/* Delete All Leads Confirmation Modal (Admin Only) */}
+      {showDeleteAllModal && isAdmin && (
         <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl w-full max-w-md p-6 space-y-4 shadow-2xl">
             <div className="flex items-start justify-between gap-3">
@@ -699,9 +743,9 @@ export function LeadsPage() {
                   <AlertTriangle className="w-5 h-5" />
                 </div>
                 <div>
-                  <h3 className="font-bold text-base">Delete All Leads?</h3>
+                  <h3 className="font-bold text-base">Delete Leads (Admin Only)</h3>
                   <p className="text-xs text-slate-500">
-                    This will permanently delete all <strong>{totalCount.toLocaleString()}</strong> leads and their follow-ups/dispositions so you can upload a fresh Excel sheet.
+                    Choose whether to delete all leads across the CRM or all leads assigned to a specific employee.
                   </p>
                 </div>
               </div>
@@ -709,6 +753,35 @@ export function LeadsPage() {
                 <X className="w-5 h-5" />
               </button>
             </div>
+
+            <div className="space-y-2 text-xs">
+              <label className="block font-semibold text-slate-700 dark:text-slate-300">
+                Which leads do you want to delete?
+              </label>
+              <select
+                value={deleteTargetScope}
+                onChange={(e) => setDeleteTargetScope(e.target.value)}
+                className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
+              >
+                <option value="ALL">All Leads in CRM ({totalCount.toLocaleString()} shown / all employees)</option>
+                <option value="UNASSIGNED">All Unassigned Leads Only</option>
+                {salespeople.map((sp) => (
+                  <option key={sp.id} value={sp.id}>
+                    Employee: {sp.name} ({sp.role})
+                  </option>
+                ))}
+              </select>
+              <p className="text-[11px] text-rose-600 dark:text-rose-400">
+                {deleteTargetScope === 'ALL'
+                  ? 'This will permanently delete every lead in the CRM along with their follow-ups and dispositions.'
+                  : deleteTargetScope === 'UNASSIGNED'
+                    ? 'This will permanently delete all unassigned leads and their follow-ups/dispositions.'
+                    : `This will permanently delete all leads assigned to ${
+                        salespeople.find((s) => s.id === deleteTargetScope)?.name ?? 'this employee'
+                      } along with their follow-ups/dispositions.`}
+              </p>
+            </div>
+
             {deleteAllError && (
               <div className="p-3 rounded-lg bg-red-50 dark:bg-red-500/10 text-xs text-red-700 dark:text-red-300">
                 {deleteAllError}
@@ -729,7 +802,13 @@ export function LeadsPage() {
                 className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold"
               >
                 <Trash2 className="w-3.5 h-3.5" />
-                <span>{deletingAll ? 'Deleting...' : 'Confirm Delete All Leads'}</span>
+                <span>
+                  {deletingAll
+                    ? 'Deleting...'
+                    : deleteTargetScope === 'ALL'
+                      ? 'Confirm Delete All Leads'
+                      : 'Confirm Delete Selected Employee Leads'}
+                </span>
               </button>
             </div>
           </div>
@@ -851,7 +930,7 @@ export function LeadsPage() {
                   className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
                 />
               </div>
-              {canDeleteAll && (
+              {isManagerOrAdmin && (
                 <div>
                   <label className="block font-semibold mb-1">Assign To Salesperson</label>
                   <select
