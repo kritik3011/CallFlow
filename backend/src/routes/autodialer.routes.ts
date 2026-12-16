@@ -27,11 +27,7 @@ autoDialerRouter.use(requireAuth);
 
 function hasBroadCampaignAccess(req: Request): boolean {
   const user = req.user!;
-  return (
-    user.role === UserRole.ADMIN ||
-    user.role === UserRole.MANAGER ||
-    Boolean(user.canViewAllLeads)
-  );
+  return user.role === UserRole.ADMIN || Boolean(user.canViewAllLeads);
 }
 
 async function authorizeCampaignAccess(
@@ -128,7 +124,7 @@ async function resolveCandidateLeadIds(params: {
   filters?: z.infer<typeof filtersSchema>;
 }): Promise<string[]> {
   const user = params.req.user!;
-  const isAdminOrManager = user.role === UserRole.ADMIN || user.role === UserRole.MANAGER;
+  const hasBroadLeadScope = user.role === UserRole.ADMIN || Boolean(user.canViewAllLeads);
 
   if (params.leadIds && params.leadIds.length > 0) {
     const requestedIds = params.allowDuplicateLeads
@@ -138,9 +134,7 @@ async function resolveCandidateLeadIds(params: {
     const found = await prisma.lead.findMany({
       where: {
         id: { in: requestedIds },
-        ...(!isAdminOrManager && !user.canViewAllLeads
-          ? { assignedToId: user.id }
-          : {}),
+        ...(!hasBroadLeadScope ? { assignedToId: user.id } : {}),
       },
       select: { id: true },
     });
@@ -158,9 +152,9 @@ async function resolveCandidateLeadIds(params: {
   if (filters?.courseId && filters.courseId !== 'ALL') {
     where.courseId = filters.courseId;
   }
-  if (filters?.unassignedOnly && isAdminOrManager) {
+  if (filters?.unassignedOnly && hasBroadLeadScope) {
     where.assignedToId = null;
-  } else if (!isAdminOrManager && !user.canViewAllLeads) {
+  } else if (!hasBroadLeadScope) {
     where.assignedToId = user.id;
   }
   if (filters?.search?.trim()) {

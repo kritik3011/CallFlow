@@ -53,8 +53,7 @@ analyticsRouter.get('/overview', async (req: Request, res: Response, next: NextF
   try {
     const canViewAll =
       req.user!.role === UserRole.ADMIN ||
-      req.user!.role === UserRole.MANAGER ||
-      req.user!.canViewAllLeads;
+      Boolean(req.user!.canViewAllLeads);
 
     const filterUserId =
       canViewAll && typeof req.query.userId === 'string' && req.query.userId.trim()
@@ -405,8 +404,7 @@ analyticsRouter.get('/export', async (req: Request, res: Response, next: NextFun
     const format = req.query.format === 'csv' ? 'csv' : 'xlsx';
     const canViewAll =
       req.user!.role === UserRole.ADMIN ||
-      req.user!.role === UserRole.MANAGER ||
-      req.user!.canViewAllLeads;
+      Boolean(req.user!.canViewAllLeads);
 
     const filterUserId =
       canViewAll && typeof req.query.userId === 'string' && req.query.userId.trim()

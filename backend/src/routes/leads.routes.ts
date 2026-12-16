@@ -13,9 +13,15 @@ import { recordingInclude, serializeRecording } from '../services/recordings.ser
 export const leadsRouter = Router();
 leadsRouter.use(requireAuth);
 
-export function buildLeadScopeWhere(user: Express.Request['user']): Prisma.LeadWhereInput {
+export function buildLeadScopeWhere(
+  user: Express.Request['user'],
+  forcePersonalScope = false
+): Prisma.LeadWhereInput {
   if (!user) return {};
-  if (user.role === UserRole.ADMIN || user.role === UserRole.MANAGER || user.canViewAllLeads) {
+  if (forcePersonalScope) {
+    return { assignedToId: user.id };
+  }
+  if (user.role === UserRole.ADMIN || user.canViewAllLeads) {
     return {};
   }
   return { assignedToId: user.id };
@@ -23,7 +29,7 @@ export function buildLeadScopeWhere(user: Express.Request['user']): Prisma.LeadW
 
 function assertCanAccessLead(user: Express.Request['user'], assignedToId: string | null) {
   if (!user) throw new AppError('Authentication required', 401, 'UNAUTHORIZED');
-  if (user.role === UserRole.ADMIN || user.role === UserRole.MANAGER || user.canViewAllLeads) return;
+  if (user.role === UserRole.ADMIN || user.canViewAllLeads) return;
   if (assignedToId !== user.id) {
     throw new AppError('You do not have permission to access this lead', 403, 'FORBIDDEN');
   }
@@ -54,7 +60,8 @@ function buildLeadQueryOptions(user: Express.Request['user'], query: Request['qu
   };
   const orderBy = allowedSortFields[sortByRaw] ?? { createdAt: 'desc' };
 
-  const andFilters: Prisma.LeadWhereInput[] = [buildLeadScopeWhere(user)];
+  const scopeMine = query.scope === 'mine';
+  const andFilters: Prisma.LeadWhereInput[] = [buildLeadScopeWhere(user, scopeMine)];
 
   if (status && Object.values(LeadStatus).includes(status as LeadStatus)) {
     andFilters.push({ status: status as LeadStatus });
@@ -62,8 +69,9 @@ function buildLeadQueryOptions(user: Express.Request['user'], query: Request['qu
   if (courseId) andFilters.push({ courseId });
   if (sourceId) andFilters.push({ sourceId });
   if (
+    !scopeMine &&
     assignedToId &&
-    (user!.role === UserRole.ADMIN || user!.role === UserRole.MANAGER || user!.canViewAllLeads)
+    (user!.role === UserRole.ADMIN || user!.canViewAllLeads)
   ) {
     if (assignedToId === 'UNASSIGNED') {
       andFilters.push({ assignedToId: null });
@@ -178,8 +186,9 @@ leadsRouter.get('/', async (req: Request, res: Response, next: NextFunction) => 
 
 leadsRouter.get('/summary', async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const scopeWhere = buildLeadScopeWhere(req.user);
-    const isScopedUser = req.user!.role === UserRole.SALESPERSON && !req.user!.canViewAllLeads;
+    const scopeMine = req.query.scope === 'mine';
+    const scopeWhere = buildLeadScopeWhere(req.user, scopeMine);
+    const isScopedUser = scopeMine || (req.user!.role !== UserRole.ADMIN && !req.user!.canViewAllLeads);
     const callScopeWhere: Prisma.CallLogWhereInput = isScopedUser ? { userId: req.user!.id } : {};
     const followUpScopeWhere: Prisma.FollowUpWhereInput = isScopedUser ? { assignedToId: req.user!.id } : {};
 
@@ -369,12 +378,15 @@ leadsRouter.post('/', async (req: Request, res: Response, next: NextFunction) =>
     }
 
     const existing = await prisma.lead.findFirst({
-      where: { normalizedPhone: phoneRes.normalized },
+      where: {
+        normalizedPhone: phoneRes.normalized,
+        assignedToId: req.user!.id,
+      },
       select: { id: true, name: true },
     });
     if (existing) {
       throw new AppError(
-        `A lead with this phone number already exists (${existing.name})`,
+        `A lead with this phone number already exists in your sheet (${existing.name})`,
         409,
         'DUPLICATE_PHONE'
       );

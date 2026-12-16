@@ -60,6 +60,8 @@ export function LeadsPage() {
   const { startCall, connectedDevice, openPairModal } = usePhone();
   const isAdmin = user?.role === 'ADMIN';
   const isManagerOrAdmin = user?.role === 'ADMIN' || user?.role === 'MANAGER';
+  const hasTeamView = user?.role === 'ADMIN' || Boolean(user?.canViewAllLeads);
+  const [scopeMine, setScopeMine] = useState(false);
 
   const [leads, setLeads] = useState<LeadItem[]>([]);
   const [catalogs, setCatalogs] = useState<Catalogs>({ courses: [], sources: [] });
@@ -123,7 +125,8 @@ export function LeadsPage() {
           status: statusFilter || undefined,
           courseId: courseFilter || undefined,
           sourceId: sourceFilter || undefined,
-          assignedToId: employeeFilter || undefined,
+          assignedToId: !scopeMine ? employeeFilter || undefined : undefined,
+          scope: hasTeamView && scopeMine ? 'mine' : undefined,
           dateFrom: dateFrom || undefined,
           followUpDate: followUpFilter || undefined,
           sortBy,
@@ -163,13 +166,13 @@ export function LeadsPage() {
 
   useEffect(() => {
     loadLeads(page);
-  }, [page, statusFilter, courseFilter, sourceFilter, employeeFilter, dateFrom, followUpFilter, sortBy, sortOrder]);
+  }, [page, statusFilter, courseFilter, sourceFilter, employeeFilter, scopeMine, dateFrom, followUpFilter, sortBy, sortOrder]);
 
   useEffect(() => {
     const onCallUpdated = () => loadLeads(page);
     window.addEventListener('callflow:call-updated', onCallUpdated);
     return () => window.removeEventListener('callflow:call-updated', onCallUpdated);
-  }, [page, search, statusFilter, courseFilter, sourceFilter, employeeFilter, dateFrom, followUpFilter, sortBy, sortOrder]);
+  }, [page, search, statusFilter, courseFilter, sourceFilter, employeeFilter, scopeMine, dateFrom, followUpFilter, sortBy, sortOrder]);
 
   const toggleSort = (field: string) => {
     if (sortBy === field) {
@@ -307,7 +310,8 @@ export function LeadsPage() {
         status: statusFilter || undefined,
         courseId: courseFilter || undefined,
         sourceId: sourceFilter || undefined,
-        assignedToId: employeeFilter || undefined,
+        assignedToId: !scopeMine ? employeeFilter || undefined : undefined,
+        scope: hasTeamView && scopeMine ? 'mine' : undefined,
         dateFrom: dateFrom || undefined,
         followUpDate: followUpFilter || undefined,
         sortBy,
@@ -397,7 +401,43 @@ export function LeadsPage() {
           </button>
         </form>
 
-        <div className="flex flex-wrap gap-2">
+        <div className="flex flex-wrap gap-2 items-center">
+          {hasTeamView ? (
+            <div className="inline-flex rounded-lg border border-slate-300 dark:border-slate-700 p-0.5 text-xs bg-white dark:bg-slate-900">
+              <button
+                type="button"
+                onClick={() => {
+                  setScopeMine(false);
+                  setPage(1);
+                }}
+                className={`px-2.5 py-1.5 rounded-md font-semibold ${
+                  !scopeMine
+                    ? 'bg-brand-600 text-white'
+                    : 'text-slate-600 dark:text-slate-300'
+                }`}
+              >
+                All Team
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setScopeMine(true);
+                  setPage(1);
+                }}
+                className={`px-2.5 py-1.5 rounded-md font-semibold ${
+                  scopeMine
+                    ? 'bg-brand-600 text-white'
+                    : 'text-slate-600 dark:text-slate-300'
+                }`}
+              >
+                My Sheet Only
+              </button>
+            </div>
+          ) : (
+            <span className="px-2.5 py-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-500/30 text-xs font-semibold text-emerald-700 dark:text-emerald-300">
+              {user?.name}&apos;s Personal Data Sheet
+            </span>
+          )}
           <button
             onClick={() => navigate('/calling')}
             className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold"

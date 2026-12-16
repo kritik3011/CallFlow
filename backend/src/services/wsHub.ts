@@ -618,7 +618,7 @@ async function handleDeviceMessage(conn: ConnectedDeviceSocket, raw: string) {
 
     if (!syncedCallLog && normalizedPhone) {
       const matchedLead = await prisma.lead.findFirst({
-        where: { normalizedPhone },
+        where: { normalizedPhone, assignedToId: conn.userId },
         select: { id: true },
       });
 

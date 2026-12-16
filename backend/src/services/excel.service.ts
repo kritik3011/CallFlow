@@ -229,7 +229,8 @@ const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export async function evaluateImportRows(
   rows: Record<string, string>[],
-  mapping: ColumnMapping
+  mapping: ColumnMapping,
+  ownerUserId?: string | null
 ): Promise<ImportPreviewSummary> {
   if (!mapping.name || !mapping.phone) {
     throw new AppError('Column mapping must include both Name and Phone Number fields', 400, 'MAPPING_INCOMPLETE');
@@ -285,14 +286,17 @@ export async function evaluateImportRows(
     };
   });
 
-  // Lookup existing leads by normalizedPhone in bounded chunks for large spreadsheets
+  // Lookup existing leads by normalizedPhone scoped to the target owner's personal sheet
   const phoneList = Array.from(phoneCandidates);
   const existingLeads: Array<{ id: string; name: string; normalizedPhone: string }> = [];
   const QUERY_CHUNK = 2000;
   for (let i = 0; i < phoneList.length; i += QUERY_CHUNK) {
     const chunk = phoneList.slice(i, i + QUERY_CHUNK);
     const found = await prisma.lead.findMany({
-      where: { normalizedPhone: { in: chunk } },
+      where: {
+        normalizedPhone: { in: chunk },
+        ...(ownerUserId ? { assignedToId: ownerUserId } : {}),
+      },
       select: { id: true, name: true, normalizedPhone: true },
       orderBy: { createdAt: 'asc' },
     });
@@ -396,7 +400,8 @@ export async function commitLeadImport(params: {
   importedById: string;
   rows: Record<string, string>[];
 }) {
-  const preview = await evaluateImportRows(params.rows, params.mapping);
+  const targetOwnerId = params.assignToUserId ?? params.importedById;
+  const preview = await evaluateImportRows(params.rows, params.mapping, targetOwnerId);
 
   const BATCH_SIZE = 500;
   const compactErrors =

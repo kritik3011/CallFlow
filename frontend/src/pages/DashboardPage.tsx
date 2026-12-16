@@ -82,17 +82,21 @@ export function DashboardPage() {
   const [exportingExcel, setExportingExcel] = useState(false);
 
   const canReset = user?.role === 'ADMIN' || user?.role === 'MANAGER';
+  const hasTeamView = user?.role === 'ADMIN' || Boolean(user?.canViewAllLeads);
+  const [scopeMine, setScopeMine] = useState(false);
 
   const loadSummary = useCallback(async () => {
     try {
-      const res = await api.get('/leads/summary');
+      const res = await api.get('/leads/summary', {
+        params: hasTeamView && scopeMine ? { scope: 'mine' } : undefined,
+      });
       setSummary(res.data.data);
     } catch {
       // ignore transient poll failures
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [hasTeamView, scopeMine]);
 
   useEffect(() => {
     loadSummary();
@@ -220,6 +224,36 @@ export function DashboardPage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
+          {hasTeamView ? (
+            <div className="inline-flex rounded-lg border border-slate-300 dark:border-slate-700 p-0.5 text-xs bg-white dark:bg-slate-900">
+              <button
+                type="button"
+                onClick={() => setScopeMine(false)}
+                className={`px-2.5 py-1 rounded-md font-semibold ${
+                  !scopeMine
+                    ? 'bg-brand-600 text-white'
+                    : 'text-slate-600 dark:text-slate-300'
+                }`}
+              >
+                All Team
+              </button>
+              <button
+                type="button"
+                onClick={() => setScopeMine(true)}
+                className={`px-2.5 py-1 rounded-md font-semibold ${
+                  scopeMine
+                    ? 'bg-brand-600 text-white'
+                    : 'text-slate-600 dark:text-slate-300'
+                }`}
+              >
+                My Sheet Only
+              </button>
+            </div>
+          ) : (
+            <span className="px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-500/30 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
+              {user?.name}&apos;s Personal Data Sheet
+            </span>
+          )}
           <button
             onClick={() => loadSummary()}
             className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-semibold hover:bg-slate-100 dark:hover:bg-slate-800"

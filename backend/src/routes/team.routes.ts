@@ -126,6 +126,12 @@ teamRouter.patch(
       }
 
       const passwordHash = body.password ? await hashPassword(body.password) : undefined;
+      const nextCanViewAll =
+        body.canViewAllLeads !== undefined
+          ? body.canViewAllLeads
+          : body.role === UserRole.SALESPERSON
+            ? false
+            : undefined;
       const updated = await prisma.user.update({
         where: { id: targetId },
         data: {
@@ -133,7 +139,7 @@ teamRouter.patch(
           ...(body.role ? { role: body.role } : {}),
           ...(body.phone !== undefined ? { phone: body.phone?.trim() || null } : {}),
           ...(body.isActive !== undefined ? { isActive: body.isActive } : {}),
-          ...(body.canViewAllLeads !== undefined ? { canViewAllLeads: body.canViewAllLeads } : {}),
+          ...(nextCanViewAll !== undefined ? { canViewAllLeads: nextCanViewAll } : {}),
           ...(passwordHash ? { passwordHash } : {}),
         },
         select: {
@@ -149,6 +155,25 @@ teamRouter.patch(
       });
 
       res.json({ success: true, data: updated });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+teamRouter.post(
+  '/isolate-all',
+  requireRole(UserRole.ADMIN),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const result = await prisma.user.updateMany({
+        where: {
+          id: { not: req.user!.id },
+          role: { not: UserRole.ADMIN },
+        },
+        data: { canViewAllLeads: false },
+      });
+      res.json({ success: true, data: { updatedCount: result.count } });
     } catch (err) {
       next(err);
     }

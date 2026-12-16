@@ -36,7 +36,7 @@ export function verifyRecordingStreamToken(token: string): StreamTokenPayload {
 }
 
 export function canViewAllRecordings(user: AuthUser): boolean {
-  return user.role === UserRole.ADMIN || user.role === UserRole.MANAGER || user.canViewAllLeads;
+  return user.role === UserRole.ADMIN || Boolean(user.canViewAllLeads);
 }
 
 export function buildRecordingScopeWhere(user: AuthUser): Prisma.CallRecordingWhereInput {

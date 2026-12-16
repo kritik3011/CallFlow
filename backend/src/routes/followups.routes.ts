@@ -8,9 +8,10 @@ import { AppError } from '../middleware/errorHandler';
 export const followUpsRouter = Router();
 followUpsRouter.use(requireAuth);
 
-function followUpScope(user: Express.Request['user']): Prisma.FollowUpWhereInput {
+function followUpScope(user: Express.Request['user'], forcePersonal = false): Prisma.FollowUpWhereInput {
   if (!user) return {};
-  if (user.role === UserRole.ADMIN || user.role === UserRole.MANAGER || user.canViewAllLeads) {
+  if (forcePersonal) return { assignedToId: user.id };
+  if (user.role === UserRole.ADMIN || user.canViewAllLeads) {
     return {};
   }
   return { assignedToId: user.id };
@@ -21,6 +22,7 @@ followUpsRouter.get('/', async (req: Request, res: Response, next: NextFunction)
     const bucket = typeof req.query.bucket === 'string' ? req.query.bucket.toLowerCase() : 'today';
     const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
     const assignedToId = typeof req.query.assignedToId === 'string' ? req.query.assignedToId.trim() : '';
+    const scopeMine = req.query.scope === 'mine';
 
     const now = new Date();
     const startToday = new Date(now);
@@ -29,9 +31,10 @@ followUpsRouter.get('/', async (req: Request, res: Response, next: NextFunction)
     endToday.setHours(23, 59, 59, 999);
 
     const baseScope: Prisma.FollowUpWhereInput = {
-      ...followUpScope(req.user),
-      ...(assignedToId &&
-      (req.user!.role === UserRole.ADMIN || req.user!.role === UserRole.MANAGER || req.user!.canViewAllLeads)
+      ...followUpScope(req.user, scopeMine),
+      ...(!scopeMine &&
+      assignedToId &&
+      (req.user!.role === UserRole.ADMIN || req.user!.canViewAllLeads)
         ? { assignedToId }
         : {}),
       ...(search

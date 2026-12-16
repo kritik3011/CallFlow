@@ -334,7 +334,119 @@ describe('Milestone 5: Follow-ups, Analytics, Team RBAC, Pipeline Settings & Bac
     expect(delUserRes.status).toBe(200);
     expect(delUserRes.body.data.deletedUserId).toBe(salesUserId);
 
+    // 10. Per-login individual data sheet & isolated imports (e.g. Kritik vs Jatin vs Admin)
+    const tsSep = Date.now();
+    const kritikRes = await request(app)
+      .post('/api/team/users')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        name: 'Kritik',
+        email: `kritik_${tsSep}@callflow.local`,
+        password: 'Password123',
+        role: 'SALESPERSON',
+        canViewAllLeads: true, // test isolate-all resets this cleanly
+      });
+    expect(kritikRes.status).toBe(201);
+    const kritikId = kritikRes.body.data.id as string;
+
+    const jatinRes = await request(app)
+      .post('/api/team/users')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        name: 'Jatin',
+        email: `jatin_${tsSep}@callflow.local`,
+        password: 'Password123',
+        role: 'SALESPERSON',
+        canViewAllLeads: false,
+      });
+    expect(jatinRes.status).toBe(201);
+    const jatinId = jatinRes.body.data.id as string;
+
+    const isolateRes = await request(app)
+      .post('/api/team/isolate-all')
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(isolateRes.status).toBe(200);
+    expect(isolateRes.body.data.updatedCount).toBeGreaterThanOrEqual(1);
+
+    const kritikLogin = await request(app)
+      .post('/api/auth/login')
+      .send({ email: `kritik_${tsSep}@callflow.local`, password: 'Password123' });
+    const jatinLogin = await request(app)
+      .post('/api/auth/login')
+      .send({ email: `jatin_${tsSep}@callflow.local`, password: 'Password123' });
+    const kritikToken = kritikLogin.body.data.accessToken as string;
+    const jatinToken = jatinLogin.body.data.accessToken as string;
+
+    // Admin adds a lead, Kritik imports a sheet with phone 9899887766, Jatin imports his own sheet with the SAME phone
+    const adminOnlyLead = await request(app)
+      .post('/api/leads')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ name: 'Admin Exclusive Lead', phone: '9877665544' });
+    expect(adminOnlyLead.status).toBe(201);
+
+    const sharedPhoneRow = { Name: 'Shared Phone Prospect', Phone: '9899887766' };
+    const kritikImport = await request(app)
+      .post('/api/imports/commit')
+      .set('Authorization', `Bearer ${kritikToken}`)
+      .send({
+        fileName: 'kritik-sheet.xlsx',
+        mapping: { name: 'Name', phone: 'Phone' },
+        duplicateStrategy: 'SKIP',
+        rows: [sharedPhoneRow, { Name: 'Kritik Only Lead', Phone: '9811002200' }],
+      });
+    expect(kritikImport.status).toBe(201);
+    expect(kritikImport.body.data.insertedRows).toBe(2);
+
+    const jatinPreview = await request(app)
+      .post('/api/imports/preview')
+      .set('Authorization', `Bearer ${jatinToken}`)
+      .send({
+        mapping: { name: 'Name', phone: 'Phone' },
+        rows: [sharedPhoneRow, { Name: 'Jatin Only Lead', Phone: '9822003300' }],
+      });
+    expect(jatinPreview.status).toBe(200);
+    expect(jatinPreview.body.data.validRows).toBe(2);
+    expect(jatinPreview.body.data.duplicateRows).toBe(0);
+
+    const jatinImport = await request(app)
+      .post('/api/imports/commit')
+      .set('Authorization', `Bearer ${jatinToken}`)
+      .send({
+        fileName: 'jatin-sheet.xlsx',
+        mapping: { name: 'Name', phone: 'Phone' },
+        duplicateStrategy: 'SKIP',
+        rows: [sharedPhoneRow, { Name: 'Jatin Only Lead', Phone: '9822003300' }],
+      });
+    expect(jatinImport.status).toBe(201);
+    expect(jatinImport.body.data.insertedRows).toBe(2);
+
+    const jatinLeads = await request(app)
+      .get('/api/leads')
+      .set('Authorization', `Bearer ${jatinToken}`);
+    expect(jatinLeads.status).toBe(200);
+    const jatinNames = jatinLeads.body.data.items.map((l: any) => l.name);
+    expect(jatinNames).toContain('Jatin Only Lead');
+    expect(jatinNames).not.toContain('Kritik Only Lead');
+    expect(jatinNames).not.toContain('Admin Exclusive Lead');
+
+    const jatinHistory = await request(app)
+      .get('/api/imports/history')
+      .set('Authorization', `Bearer ${jatinToken}`);
+    expect(jatinHistory.status).toBe(200);
+    expect(jatinHistory.body.data.items.every((h: any) => h.importedById === jatinId)).toBe(true);
+
+    const adminMineSummary = await request(app)
+      .get('/api/leads/summary?scope=mine')
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(adminMineSummary.status).toBe(200);
+    expect(adminMineSummary.body.data.totalLeads).toBe(1);
+
+    // Cleanup test users and leads
+    await request(app).delete('/api/leads/all').set('Authorization', `Bearer ${adminToken}`);
+    await request(app).delete(`/api/team/users/${kritikId}`).set('Authorization', `Bearer ${adminToken}`);
+    await request(app).delete(`/api/team/users/${jatinId}`).set('Authorization', `Bearer ${adminToken}`);
+
     // Cleanup remaining test data (salesUserId already deleted via API)
     await prisma.tag.delete({ where: { id: tagRes.body.data.id } });
-  }, 30000);
+  }, 45000);
 });

@@ -26,6 +26,8 @@ export function TeamPage() {
   const [deleteTarget, setDeleteTarget] = useState<TeamMember | null>(null);
   const [reassignToUserId, setReassignToUserId] = useState('');
   const [deleting, setDeleting] = useState(false);
+  const [isolatingAll, setIsolatingAll] = useState(false);
+  const [infoBanner, setInfoBanner] = useState('');
 
   const [form, setForm] = useState({
     name: '',
@@ -103,6 +105,24 @@ export function TeamPage() {
     }
   };
 
+  const handleIsolateAllLogins = async () => {
+    setIsolatingAll(true);
+    setError('');
+    setInfoBanner('');
+    try {
+      const res = await api.post('/team/isolate-all');
+      const count = res.data.data?.updatedCount ?? 0;
+      setInfoBanner(
+        `Separated ${count} team account(s). Every non-Admin login now sees and imports only their own personal leads.`
+      );
+      await loadMembers();
+    } catch (err) {
+      setError(getApiErrorMessage(err, 'Unable to separate team accounts'));
+    } finally {
+      setIsolatingAll(false);
+    }
+  };
+
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-4">
@@ -116,16 +136,36 @@ export function TeamPage() {
           </p>
         </div>
 
-        {canManage && (
-          <button
-            onClick={() => setShowCreate(true)}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-brand-600 hover:bg-brand-700 text-white text-sm font-semibold"
-          >
-            <UserPlus className="w-4 h-4" />
-            <span>Add Team Member</span>
-          </button>
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          {isAdmin && (
+            <button
+              type="button"
+              disabled={isolatingAll}
+              onClick={handleIsolateAllLogins}
+              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border border-emerald-300 dark:border-emerald-500/40 text-emerald-700 dark:text-emerald-300 text-xs font-semibold hover:bg-emerald-50 dark:hover:bg-emerald-500/10"
+              title="Ensure every team login only sees and imports its own personal sheet"
+            >
+              <Shield className="w-4 h-4" />
+              <span>{isolatingAll ? 'Separating...' : 'Separate All Logins'}</span>
+            </button>
+          )}
+          {canManage && (
+            <button
+              onClick={() => setShowCreate(true)}
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-brand-600 hover:bg-brand-700 text-white text-sm font-semibold"
+            >
+              <UserPlus className="w-4 h-4" />
+              <span>Add Team Member</span>
+            </button>
+          )}
+        </div>
       </div>
+
+      {infoBanner && (
+        <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-500/30 text-xs text-emerald-800 dark:text-emerald-300">
+          {infoBanner}
+        </div>
+      )}
 
       {error && (
         <div className="p-3 rounded-xl bg-red-50 dark:bg-red-500/10 text-xs text-red-700 dark:text-red-300">
@@ -181,17 +221,23 @@ export function TeamPage() {
                     <td className="px-4 py-3 text-xs font-mono">{m._count?.assignedLeads ?? 0}</td>
                     <td className="px-4 py-3 text-xs font-mono">{m._count?.callLogs ?? 0}</td>
                     <td className="px-4 py-3">
-                      <button
-                        disabled={!canManage}
-                        onClick={() => toggleField(m, 'canViewAllLeads')}
-                        className={`px-2.5 py-1 rounded-full text-[11px] font-semibold ${
-                          m.canViewAllLeads
-                            ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300'
-                            : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-400'
-                        }`}
-                      >
-                        {m.canViewAllLeads ? 'Allowed' : 'Assigned Only'}
-                      </button>
+                      {m.role === 'ADMIN' ? (
+                        <span className="px-2.5 py-1 rounded-full text-[11px] font-semibold bg-indigo-100 text-indigo-700 dark:bg-indigo-500/20 dark:text-indigo-300">
+                          Full Admin Access
+                        </span>
+                      ) : (
+                        <button
+                          disabled={!canManage}
+                          onClick={() => toggleField(m, 'canViewAllLeads')}
+                          className={`px-2.5 py-1 rounded-full text-[11px] font-semibold ${
+                            m.canViewAllLeads
+                              ? 'bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300'
+                              : 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300'
+                          }`}
+                        >
+                          {m.canViewAllLeads ? 'Shared (All Team Leads)' : 'Separated (Own Sheet)'}
+                        </button>
+                      )}
                     </td>
                     <td className="px-4 py-3">
                       <button

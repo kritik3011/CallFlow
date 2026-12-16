@@ -135,7 +135,10 @@ callsRouter.post('/sync', async (req: Request, res: Response, next: NextFunction
         }
 
         const matchedLead = await prisma.lead.findFirst({
-          where: { normalizedPhone },
+          where: {
+            normalizedPhone,
+            ...(resolvedUserId ? { assignedToId: resolvedUserId } : {}),
+          },
           select: { id: true },
         });
 
@@ -204,7 +207,9 @@ callsRouter.get('/', async (req: Request, res: Response, next: NextFunction) => 
 
     const andFilters: Prisma.CallLogWhereInput[] = [];
 
-    if (req.user!.role === UserRole.SALESPERSON && !req.user!.canViewAllLeads) {
+    const scopeMine = req.query.scope === 'mine';
+    const canViewAllCalls = !scopeMine && (req.user!.role === UserRole.ADMIN || Boolean(req.user!.canViewAllLeads));
+    if (!canViewAllCalls) {
       andFilters.push({ userId: req.user!.id });
     } else if (userId) {
       andFilters.push({ userId });
@@ -347,7 +352,7 @@ callsRouter.post('/dispatch', async (req: Request, res: Response, next: NextFunc
         throw new AppError('Lead not found', 404, 'LEAD_NOT_FOUND');
       }
       if (
-        req.user!.role === UserRole.SALESPERSON &&
+        req.user!.role !== UserRole.ADMIN &&
         !req.user!.canViewAllLeads &&
         lead.assignedToId !== req.user!.id
       ) {

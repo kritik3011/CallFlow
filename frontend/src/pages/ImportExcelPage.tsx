@@ -132,6 +132,8 @@ export function ImportExcelPage() {
     }
   };
 
+  const canAssignOthers = user?.role === 'ADMIN' || Boolean(user?.canViewAllLeads);
+
   const runPreview = async (uploadId: string, currentMapping: Partial<Record<AppField, string>>) => {
     if (!currentMapping.name || !currentMapping.phone) {
       setError('Please map both Customer Name and Phone Number before previewing.');
@@ -143,6 +145,7 @@ export function ImportExcelPage() {
       const res = await api.post('/imports/preview', {
         uploadId,
         mapping: currentMapping,
+        assignToUserId: canAssignOthers ? assignToUserId || undefined : undefined,
       });
       setPreview(res.data.data as PreviewResponse);
     } catch (err) {
@@ -172,7 +175,11 @@ export function ImportExcelPage() {
     try {
       const res = await api.post(
         '/imports/error-report',
-        { uploadId: parsed.uploadId, mapping },
+        {
+          uploadId: parsed.uploadId,
+          mapping,
+          assignToUserId: canAssignOthers ? assignToUserId || undefined : undefined,
+        },
         { responseType: 'blob' }
       );
       const url = URL.createObjectURL(res.data);
@@ -197,7 +204,7 @@ export function ImportExcelPage() {
         uploadId: parsed.uploadId,
         mapping,
         duplicateStrategy,
-        assignToUserId: assignToUserId || null,
+        assignToUserId: canAssignOthers ? assignToUserId || null : null,
       });
       setCommitResult(res.data.data as ImportCommitResult);
       setParsed(null);
@@ -230,7 +237,8 @@ export function ImportExcelPage() {
         <div>
           <h2 className="text-xl font-bold tracking-tight">Import Leads from Excel / CSV</h2>
           <p className="text-sm text-slate-500 dark:text-slate-400">
-            Upload .xlsx, .xls, or .csv files, map columns, validate Indian mobile numbers, and handle duplicates.
+            Upload <code className="font-mono">.xlsx</code>, <code className="font-mono">.xls</code>, or <code className="font-mono">.csv</code> into{' '}
+            <strong>{user?.name}&apos;s Personal Data Sheet</strong> — duplicates are checked only against your own leads.
           </p>
         </div>
         <div className="flex items-center gap-3">
@@ -460,7 +468,7 @@ export function ImportExcelPage() {
                 </div>
               </div>
 
-              {(user?.role === 'ADMIN' || user?.role === 'MANAGER') && (
+              {canAssignOthers ? (
                 <div>
                   <h4 className="text-sm font-semibold mb-2">3. Assign Imported Leads To</h4>
                   <select
@@ -468,13 +476,20 @@ export function ImportExcelPage() {
                     onChange={(e) => setAssignToUserId(e.target.value)}
                     className="w-full px-3 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
                   >
-                    <option value="">Myself ({user.name})</option>
+                    <option value="">Myself ({user?.name})</option>
                     {teamUsers.map((u) => (
                       <option key={u.id} value={u.id}>
                         {u.name} ({u.role})
                       </option>
                     ))}
                   </select>
+                </div>
+              ) : (
+                <div>
+                  <h4 className="text-sm font-semibold mb-2">3. Target Data Sheet</h4>
+                  <div className="px-3 py-2.5 rounded-xl border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50/70 dark:bg-emerald-500/10 text-xs text-emerald-800 dark:text-emerald-300 font-medium">
+                    Importing directly into <strong>{user?.name}&apos;s Personal Leads</strong> (isolated from other users).
+                  </div>
                 </div>
               )}
             </div>
