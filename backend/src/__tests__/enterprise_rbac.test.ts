@@ -50,6 +50,13 @@ describe('Enterprise Four-Panel RBAC, Hierarchy & Audit Logging', () => {
     expect(superLogin.body.data.user.dashboardRoute).toBe('/admin/dashboard');
     superAdminToken = superLogin.body.data.accessToken;
 
+    const seededCeoLogin = await request(baseUrl)
+      .post('/api/auth/login')
+      .send({ email: 'ceo@callflow.local', password: 'Ceo@1234' });
+    expect(seededCeoLogin.status).toBe(200);
+    expect(seededCeoLogin.body.data.user.role).toBe('CEO');
+    expect(seededCeoLogin.body.data.user.dashboardRoute).toBe('/ceo/dashboard');
+
     const suffix = Date.now();
 
     // 1. Standard Admin (not Super Admin)

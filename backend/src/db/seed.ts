@@ -68,5 +68,19 @@ export async function ensureSeedData(prisma: PrismaClient) {
     }
   }
 
+  const ceoCount = await prisma.user.count({ where: { role: UserRole.CEO } });
+  if (ceoCount === 0) {
+    const ceoPasswordHash = await bcrypt.hash('Ceo@1234', 12);
+    await prisma.user.create({
+      data: {
+        email: 'ceo@callflow.local',
+        name: 'CEO User',
+        passwordHash: ceoPasswordHash,
+        role: UserRole.CEO,
+        canViewAllLeads: true,
+      },
+    });
+  }
+
   await ensureRbacSeedData(prisma);
 }
