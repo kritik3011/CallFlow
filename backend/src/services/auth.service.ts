@@ -5,6 +5,8 @@ import { UserRole } from '@prisma/client';
 import { env } from '../config/env';
 import { prisma } from '../db/prisma';
 import { AppError } from '../middleware/errorHandler';
+import { recordAuditLog } from './audit.service';
+import { getDashboardRouteForRole, resolveUserPermissions } from './rbac.service';
 
 function hashToken(token: string): string {
   return crypto.createHash('sha256').update(token).digest('hex');
@@ -69,18 +71,66 @@ export async function loginWithPassword(
   const normalizedEmail = email.trim().toLowerCase();
   const user = await prisma.user.findUnique({ where: { email: normalizedEmail } });
   if (!user) {
+    await recordAuditLog({
+      actorId: null,
+      action: 'LOGIN_FAILED',
+      resourceType: 'AUTH',
+      status: 'FAILED',
+      ipAddress: meta.ipAddress,
+      userAgent: meta.userAgent,
+      details: { email: normalizedEmail, reason: 'USER_NOT_FOUND' },
+    });
     throw new AppError('Invalid email or password', 401, 'INVALID_CREDENTIALS');
   }
   if (!user.isActive) {
+    await recordAuditLog({
+      actorId: user.id,
+      action: 'LOGIN_FAILED',
+      resourceType: 'AUTH',
+      resourceId: user.id,
+      status: 'DENIED',
+      ipAddress: meta.ipAddress,
+      userAgent: meta.userAgent,
+      details: { email: normalizedEmail, reason: 'ACCOUNT_INACTIVE' },
+    });
     throw new AppError('Your account has been deactivated by an administrator', 403, 'ACCOUNT_INACTIVE');
   }
 
   const valid = await bcrypt.compare(password, user.passwordHash);
   if (!valid) {
+    await recordAuditLog({
+      actorId: user.id,
+      action: 'LOGIN_FAILED',
+      resourceType: 'AUTH',
+      resourceId: user.id,
+      status: 'FAILED',
+      ipAddress: meta.ipAddress,
+      userAgent: meta.userAgent,
+      details: { email: normalizedEmail, reason: 'INVALID_PASSWORD' },
+    });
     throw new AppError('Invalid email or password', 401, 'INVALID_CREDENTIALS');
   }
 
-  const tokens = await issueSessionTokens(user, meta);
+  await prisma.user.update({
+    where: { id: user.id },
+    data: { lastLoginAt: new Date() },
+  });
+
+  const [tokens, permissions] = await Promise.all([
+    issueSessionTokens(user, meta),
+    resolveUserPermissions(user.id, user.role, user.isSuperAdmin, user.canViewAllLeads),
+  ]);
+
+  await recordAuditLog({
+    actorId: user.id,
+    action: 'LOGIN_SUCCESS',
+    resourceType: 'AUTH',
+    resourceId: user.id,
+    status: 'SUCCESS',
+    ipAddress: meta.ipAddress,
+    userAgent: meta.userAgent,
+    details: { role: user.role, isSuperAdmin: user.isSuperAdmin },
+  });
 
   return {
     user: {
@@ -90,7 +140,13 @@ export async function loginWithPassword(
       role: user.role,
       phone: user.phone,
       canViewAllLeads: user.canViewAllLeads,
+      isSuperAdmin: user.isSuperAdmin,
+      managerId: user.managerId,
+      dailyCallTarget: user.dailyCallTarget,
+      monthlyConversionTarget: user.monthlyConversionTarget,
       darkMode: user.darkMode,
+      permissions,
+      dashboardRoute: getDashboardRouteForRole(user.role),
     },
     ...tokens,
   };
@@ -120,7 +176,15 @@ export async function refreshSession(
     data: { revokedAt: new Date() },
   });
 
-  const tokens = await issueSessionTokens(session.user, meta);
+  const [tokens, permissions] = await Promise.all([
+    issueSessionTokens(session.user, meta),
+    resolveUserPermissions(
+      session.user.id,
+      session.user.role,
+      session.user.isSuperAdmin,
+      session.user.canViewAllLeads,
+    ),
+  ]);
 
   return {
     user: {
@@ -130,7 +194,13 @@ export async function refreshSession(
       role: session.user.role,
       phone: session.user.phone,
       canViewAllLeads: session.user.canViewAllLeads,
+      isSuperAdmin: session.user.isSuperAdmin,
+      managerId: session.user.managerId,
+      dailyCallTarget: session.user.dailyCallTarget,
+      monthlyConversionTarget: session.user.monthlyConversionTarget,
       darkMode: session.user.darkMode,
+      permissions,
+      dashboardRoute: getDashboardRouteForRole(session.user.role),
     },
     ...tokens,
   };

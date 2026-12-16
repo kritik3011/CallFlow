@@ -11,6 +11,7 @@ import { prisma } from '../db/prisma';
 import { AppError } from '../middleware/errorHandler';
 import { AuthUser } from '../middleware/auth';
 import { RecordingPolicyConfig } from './recordingPolicy.service';
+import { getAccessibleUserIdsForUser, isEmployeeRole } from './rbac.service';
 
 export interface StreamTokenPayload {
   sub: string;
@@ -36,31 +37,38 @@ export function verifyRecordingStreamToken(token: string): StreamTokenPayload {
 }
 
 export function canViewAllRecordings(user: AuthUser): boolean {
-  if (user.role === UserRole.SALESPERSON) return false;
-  return user.role === UserRole.ADMIN || Boolean(user.canViewAllLeads);
+  if (isEmployeeRole(user.role)) return false;
+  return user.role === UserRole.ADMIN || user.role === UserRole.CEO || Boolean(user.canViewAllLeads);
 }
 
-export function buildRecordingScopeWhere(user: AuthUser): Prisma.CallRecordingWhereInput {
-  if (canViewAllRecordings(user)) return {};
+export async function buildRecordingScopeWhere(user: AuthUser): Promise<Prisma.CallRecordingWhereInput> {
+  const accessibleIds = await getAccessibleUserIdsForUser(user);
+  if (accessibleIds === null) return {};
   return {
     OR: [
-      { salespersonId: user.id },
-      { lead: { assignedToId: user.id } },
+      { salespersonId: { in: accessibleIds } },
+      { lead: { assignedToId: { in: accessibleIds } } },
     ],
   };
 }
 
-export function assertCanAccessRecording(
+export async function assertCanAccessRecording(
   user: AuthUser,
   rec: { salespersonId: string | null; lead?: { assignedToId: string | null } | null }
-): void {
-  if (canViewAllRecordings(user)) return;
-  if (rec.salespersonId === user.id || rec.lead?.assignedToId === user.id) return;
+): Promise<void> {
+  const accessibleIds = await getAccessibleUserIdsForUser(user);
+  if (accessibleIds === null) return;
+  if (
+    (rec.salespersonId && accessibleIds.includes(rec.salespersonId)) ||
+    (rec.lead?.assignedToId && accessibleIds.includes(rec.lead.assignedToId))
+  ) {
+    return;
+  }
   throw new AppError('You do not have permission to access this recording', 403, 'FORBIDDEN');
 }
 
 export function canDownloadRecording(user: AuthUser, policy: RecordingPolicyConfig): boolean {
-  if (user.role === UserRole.ADMIN) return true;
+  if (user.role === UserRole.ADMIN || user.role === UserRole.CEO || user.isSuperAdmin) return true;
   if (user.role === UserRole.MANAGER) return policy.allowManagerDownload;
   return policy.allowSalespersonDownload;
 }
@@ -84,13 +92,14 @@ export function parseRecordingDateRange(dateFromRaw?: unknown, dateToRaw?: unkno
   return createdAt.gte || createdAt.lte ? createdAt : undefined;
 }
 
-export function buildRecordingWhere(
+export async function buildRecordingWhere(
   user: AuthUser,
   query: Record<string, unknown>
-): Prisma.CallRecordingWhereInput {
+): Promise<Prisma.CallRecordingWhereInput> {
+  const scopeWhere = await buildRecordingScopeWhere(user);
   const andFilters: Prisma.CallRecordingWhereInput[] = [
     { deletedAt: null },
-    buildRecordingScopeWhere(user),
+    scopeWhere,
   ];
 
   const leadId = typeof query.leadId === 'string' ? query.leadId.trim() : '';
@@ -102,7 +111,8 @@ export function buildRecordingWhere(
       : typeof query.userId === 'string'
         ? query.userId.trim()
         : '';
-  if (salespersonIdRaw && canViewAllRecordings(user)) {
+  const accessibleIds = await getAccessibleUserIdsForUser(user);
+  if (salespersonIdRaw && (accessibleIds === null || accessibleIds.includes(salespersonIdRaw))) {
     andFilters.push({ salespersonId: salespersonIdRaw });
   }
 

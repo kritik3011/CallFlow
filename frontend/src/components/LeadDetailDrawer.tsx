@@ -107,7 +107,7 @@ export function LeadDetailDrawer({ leadId, onClose, onUpdated }: LeadDetailDrawe
         notes,
         status,
         pipelineStageId: stageId || null,
-        ...(user?.role === 'ADMIN' || user?.role === 'MANAGER'
+        ...(user?.role === 'ADMIN' || user?.role === 'MANAGER' || user?.role === 'CEO'
           ? { assignedToId: assignedToId || null }
           : {}),
         tagIds: selectedTagIds,
@@ -249,7 +249,7 @@ export function LeadDetailDrawer({ leadId, onClose, onUpdated }: LeadDetailDrawe
                 <label className="block text-[11px] font-semibold uppercase text-slate-500 mb-1">
                   Assigned Salesperson
                 </label>
-                {user?.role === 'ADMIN' || user?.role === 'MANAGER' ? (
+                {user?.role === 'ADMIN' || user?.role === 'MANAGER' || user?.role === 'CEO' ? (
                   <select
                     value={assignedToId}
                     onChange={(e) => setAssignedToId(e.target.value)}

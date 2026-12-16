@@ -1,13 +1,22 @@
 import React from 'react';
 import { BrowserRouter, HashRouter, Navigate, Route, Routes } from 'react-router-dom';
-import { AuthProvider, useAuth } from './context/AuthContext';
+import {
+  AuthProvider,
+  getRoleDashboardPath,
+  isEmployeeUserRole,
+  useAuth,
+  type UserRoleType,
+} from './context/AuthContext';
 import { ThemeProvider } from './context/ThemeContext';
 import { PhoneProvider } from './context/PhoneContext';
 import { Layout } from './components/Layout';
 import { PairPhoneModal } from './components/PairPhoneModal';
 import { CallDispositionModal } from './components/CallDispositionModal';
 import { LoginPage } from './pages/LoginPage';
-import { DashboardPage } from './pages/DashboardPage';
+import { CeoDashboardPage } from './pages/CeoDashboardPage';
+import { AdminDashboardPage } from './pages/AdminDashboardPage';
+import { ManagerDashboardPage } from './pages/ManagerDashboardPage';
+import { EmployeeDashboardPage } from './pages/EmployeeDashboardPage';
 import { SalespersonWorkspacePage } from './pages/SalespersonWorkspacePage';
 import { LeadsPage } from './pages/LeadsPage';
 import { ImportExcelPage } from './pages/ImportExcelPage';
@@ -36,11 +45,31 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
   return <>{children}</>;
 }
 
+function RoleRoute({
+  allowedRoles,
+  children,
+}: {
+  allowedRoles: UserRoleType[];
+  children: React.ReactNode;
+}) {
+  const { user } = useAuth();
+  if (!user) return <Navigate to="/login" replace />;
+  if (user.isSuperAdmin || allowedRoles.includes(user.role)) {
+    return <>{children}</>;
+  }
+  return <Navigate to={getRoleDashboardPath(user)} replace />;
+}
+
+function RoleHomeRedirect() {
+  const { user } = useAuth();
+  return <Navigate to={getRoleDashboardPath(user)} replace />;
+}
+
 function AppRoutes() {
   const { user } = useAuth();
   return (
     <Routes>
-      <Route path="/login" element={user ? <Navigate to="/" replace /> : <LoginPage />} />
+      <Route path="/login" element={user ? <Navigate to={getRoleDashboardPath(user)} replace /> : <LoginPage />} />
       <Route
         path="/"
         element={
@@ -49,7 +78,39 @@ function AppRoutes() {
           </ProtectedRoute>
         }
       >
-        <Route index element={user?.role === 'SALESPERSON' ? <SalespersonWorkspacePage /> : <DashboardPage />} />
+        <Route index element={<RoleHomeRedirect />} />
+        <Route
+          path="ceo/dashboard"
+          element={
+            <RoleRoute allowedRoles={['CEO']}>
+              <CeoDashboardPage />
+            </RoleRoute>
+          }
+        />
+        <Route
+          path="admin/dashboard"
+          element={
+            <RoleRoute allowedRoles={['ADMIN']}>
+              <AdminDashboardPage />
+            </RoleRoute>
+          }
+        />
+        <Route
+          path="manager/dashboard"
+          element={
+            <RoleRoute allowedRoles={['MANAGER', 'ADMIN', 'CEO']}>
+              <ManagerDashboardPage />
+            </RoleRoute>
+          }
+        />
+        <Route
+          path="employee/dashboard"
+          element={
+            <RoleRoute allowedRoles={['EMPLOYEE', 'SALESPERSON', 'MANAGER', 'ADMIN', 'CEO']}>
+              <EmployeeDashboardPage />
+            </RoleRoute>
+          }
+        />
         <Route path="workspace" element={<SalespersonWorkspacePage />} />
         <Route path="leads" element={<LeadsPage />} />
         <Route path="import" element={<ImportExcelPage />} />
@@ -62,7 +123,7 @@ function AppRoutes() {
         <Route path="analytics" element={<AnalyticsPage />} />
         <Route
           path="team"
-          element={user?.role === 'SALESPERSON' ? <Navigate to="/" replace /> : <TeamPage />}
+          element={isEmployeeUserRole(user?.role) ? <Navigate to={getRoleDashboardPath(user)} replace /> : <TeamPage />}
         />
         <Route path="settings" element={<SettingsPage />} />
       </Route>

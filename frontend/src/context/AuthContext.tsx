@@ -2,14 +2,49 @@ import React, { createContext, useCallback, useContext, useEffect, useState } fr
 import { api, clearStoredTokens, getStoredTokens, setStoredTokens } from '../api/client';
 import { useTheme } from './ThemeContext';
 
+export type UserRoleType = 'CEO' | 'ADMIN' | 'MANAGER' | 'EMPLOYEE' | 'SALESPERSON';
+
 export interface AuthUser {
   id: string;
   email: string;
   name: string;
-  role: 'ADMIN' | 'MANAGER' | 'SALESPERSON';
+  role: UserRoleType;
   phone?: string | null;
   canViewAllLeads: boolean;
+  isSuperAdmin?: boolean;
+  managerId?: string | null;
+  dailyCallTarget?: number;
+  monthlyConversionTarget?: number;
   darkMode: boolean;
+  permissions?: string[];
+  dashboardRoute?: string;
+}
+
+export function isEmployeeUserRole(role?: string | null): boolean {
+  return role === 'EMPLOYEE' || role === 'SALESPERSON';
+}
+
+export function getRoleDashboardPath(user?: Pick<AuthUser, 'role' | 'dashboardRoute'> | null): string {
+  if (!user) return '/login';
+  if (user.dashboardRoute) return user.dashboardRoute;
+  switch (user.role) {
+    case 'CEO':
+      return '/ceo/dashboard';
+    case 'ADMIN':
+      return '/admin/dashboard';
+    case 'MANAGER':
+      return '/manager/dashboard';
+    case 'EMPLOYEE':
+    case 'SALESPERSON':
+    default:
+      return '/employee/dashboard';
+  }
+}
+
+export function userHasPermission(user: AuthUser | null | undefined, key: string): boolean {
+  if (!user) return false;
+  if (user.isSuperAdmin) return true;
+  return Array.isArray(user.permissions) && user.permissions.includes(key);
 }
 
 interface AuthContextValue {

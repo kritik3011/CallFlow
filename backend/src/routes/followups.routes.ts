@@ -1,20 +1,20 @@
 import { Router, Request, Response, NextFunction } from 'express';
-import { FollowUpPriority, FollowUpStatus, Prisma, UserRole } from '@prisma/client';
+import { FollowUpPriority, FollowUpStatus, Prisma } from '@prisma/client';
 import { z } from 'zod';
 import { requireAuth } from '../middleware/auth';
 import { prisma } from '../db/prisma';
 import { AppError } from '../middleware/errorHandler';
+import { getAccessibleUserIdsForUser, isEmployeeRole } from '../services/rbac.service';
 
 export const followUpsRouter = Router();
 followUpsRouter.use(requireAuth);
 
-function followUpScope(user: Express.Request['user'], forcePersonal = false): Prisma.FollowUpWhereInput {
+async function followUpScope(user: Express.Request['user'], forcePersonal = false): Promise<Prisma.FollowUpWhereInput> {
   if (!user) return {};
-  if (forcePersonal || user.role === UserRole.SALESPERSON) return { assignedToId: user.id };
-  if (user.role === UserRole.ADMIN || user.canViewAllLeads) {
-    return {};
-  }
-  return { assignedToId: user.id };
+  if (forcePersonal || isEmployeeRole(user.role)) return { assignedToId: user.id };
+  const accessibleIds = await getAccessibleUserIdsForUser(user);
+  if (accessibleIds === null) return {};
+  return { assignedToId: { in: accessibleIds } };
 }
 
 followUpsRouter.get('/', async (req: Request, res: Response, next: NextFunction) => {
@@ -30,14 +30,17 @@ followUpsRouter.get('/', async (req: Request, res: Response, next: NextFunction)
     const endToday = new Date(now);
     endToday.setHours(23, 59, 59, 999);
 
+    const accessibleIds = scopeMine ? [req.user!.id] : await getAccessibleUserIdsForUser(req.user!);
+    const resolvedScope = await followUpScope(req.user, scopeMine);
+    const canFilterOther =
+      !scopeMine &&
+      Boolean(assignedToId) &&
+      !isEmployeeRole(req.user!.role) &&
+      (accessibleIds === null || accessibleIds.includes(assignedToId));
+
     const baseScope: Prisma.FollowUpWhereInput = {
-      ...followUpScope(req.user, scopeMine),
-      ...(!scopeMine &&
-      assignedToId &&
-      req.user!.role !== UserRole.SALESPERSON &&
-      (req.user!.role === UserRole.ADMIN || req.user!.canViewAllLeads)
-        ? { assignedToId }
-        : {}),
+      ...resolvedScope,
+      ...(canFilterOther ? { assignedToId } : {}),
       ...(search
         ? {
             OR: [
@@ -246,10 +249,10 @@ followUpsRouter.patch('/:id', async (req: Request, res: Response, next: NextFunc
       throw new AppError('Follow-up not found', 404, 'NOT_FOUND');
     }
 
+    const accessibleIdsForPatch = await getAccessibleUserIdsForUser(req.user!);
     if (
-      req.user!.role === UserRole.SALESPERSON &&
-      !req.user!.canViewAllLeads &&
-      existing.assignedToId !== req.user!.id
+      accessibleIdsForPatch !== null &&
+      (!existing.assignedToId || !accessibleIdsForPatch.includes(existing.assignedToId))
     ) {
       throw new AppError('Forbidden', 403, 'FORBIDDEN');
     }

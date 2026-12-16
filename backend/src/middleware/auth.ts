@@ -4,6 +4,7 @@ import { UserRole } from '@prisma/client';
 import { env } from '../config/env';
 import { prisma } from '../db/prisma';
 import { AppError } from './errorHandler';
+import { PermissionKey, resolveUserPermissions } from '../services/rbac.service';
 
 export interface AuthUser {
   id: string;
@@ -11,8 +12,13 @@ export interface AuthUser {
   name: string;
   role: UserRole;
   canViewAllLeads: boolean;
+  isSuperAdmin: boolean;
+  managerId: string | null;
   darkMode: boolean;
+  permissions: PermissionKey[];
 }
+
+export type AuthRequest = Request;
 
 declare global {
   namespace Express {
@@ -51,6 +57,8 @@ export async function requireAuth(req: Request, _res: Response, next: NextFuncti
         role: true,
         isActive: true,
         canViewAllLeads: true,
+        isSuperAdmin: true,
+        managerId: true,
         darkMode: true,
       },
     });
@@ -59,13 +67,23 @@ export async function requireAuth(req: Request, _res: Response, next: NextFuncti
       throw new AppError('User account is inactive or missing', 401, 'ACCOUNT_INACTIVE');
     }
 
+    const permissions = await resolveUserPermissions(
+      user.id,
+      user.role,
+      user.isSuperAdmin,
+      user.canViewAllLeads,
+    );
+
     req.user = {
       id: user.id,
       email: user.email,
       name: user.name,
       role: user.role,
       canViewAllLeads: user.canViewAllLeads,
+      isSuperAdmin: user.isSuperAdmin,
+      managerId: user.managerId,
       darkMode: user.darkMode,
+      permissions,
     };
 
     next();
@@ -79,12 +97,16 @@ export async function requireAuth(req: Request, _res: Response, next: NextFuncti
 }
 
 export function requireRole(...roles: UserRole[]) {
+  const expanded = new Set<UserRole>(roles);
+  if (expanded.has(UserRole.EMPLOYEE)) expanded.add(UserRole.SALESPERSON);
+  if (expanded.has(UserRole.SALESPERSON)) expanded.add(UserRole.EMPLOYEE);
+
   return (req: Request, _res: Response, next: NextFunction): void => {
     if (!req.user) {
       next(new AppError('Authentication required', 401, 'UNAUTHORIZED'));
       return;
     }
-    if (!roles.includes(req.user.role)) {
+    if (!expanded.has(req.user.role)) {
       next(new AppError('Insufficient permissions for this action', 403, 'FORBIDDEN'));
       return;
     }

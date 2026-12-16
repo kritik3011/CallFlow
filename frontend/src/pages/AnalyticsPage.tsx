@@ -130,7 +130,11 @@ function formatDuration(sec: number): string {
 
 export function AnalyticsPage() {
   const { user } = useAuth();
-  const canViewAll = user?.role === 'ADMIN' || user?.role === 'MANAGER' || user?.canViewAllLeads;
+  const canViewAll =
+    user?.role === 'CEO' ||
+    user?.role === 'ADMIN' ||
+    user?.role === 'MANAGER' ||
+    user?.canViewAllLeads;
 
   const [data, setData] = useState<AnalyticsOverview | null>(null);
   const [userId, setUserId] = useState('');

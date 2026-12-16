@@ -1,5 +1,6 @@
 import { PrismaClient, UserRole } from '@prisma/client';
 import bcrypt from 'bcryptjs';
+import { ensureRbacSeedData } from '../services/rbac.service';
 
 export async function ensureSeedData(prisma: PrismaClient) {
   const defaultStages = [
@@ -53,7 +54,19 @@ export async function ensureSeedData(prisma: PrismaClient) {
         passwordHash,
         role: UserRole.ADMIN,
         canViewAllLeads: true,
+        isSuperAdmin: true,
       },
     });
+  } else {
+    // Ensure existing primary seeded admin has Super Admin rights if no Super Admin exists yet
+    const superAdminCount = await prisma.user.count({ where: { isSuperAdmin: true } });
+    if (superAdminCount === 0) {
+      await prisma.user.updateMany({
+        where: { email: 'admin@callflow.local', role: UserRole.ADMIN },
+        data: { isSuperAdmin: true },
+      });
+    }
   }
+
+  await ensureRbacSeedData(prisma);
 }

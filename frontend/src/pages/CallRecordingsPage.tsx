@@ -50,7 +50,11 @@ export function CallRecordingsPage() {
   const { user } = useAuth();
   const { connectedDevice } = usePhone();
   const isAdmin = user?.role === 'ADMIN';
-  const canViewAll = user?.role === 'ADMIN' || user?.role === 'MANAGER' || user?.canViewAllLeads;
+  const canViewAll =
+    user?.role === 'CEO' ||
+    user?.role === 'ADMIN' ||
+    user?.role === 'MANAGER' ||
+    user?.canViewAllLeads;
 
   const [viewTab, setViewTab] = useState<'LIBRARY' | 'DELETIONS' | 'AUDIT'>('LIBRARY');
   const [recordings, setRecordings] = useState<CallRecordingItem[]>([]);

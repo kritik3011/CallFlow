@@ -33,6 +33,7 @@ export function SettingsPage() {
   const { connectedDevice, devices, openPairModal, setAutoDialerDispositionMinGapSec } = usePhone();
 
   const isAdmin = user?.role === 'ADMIN';
+  const isSuperAdmin = Boolean(user?.isSuperAdmin || user?.permissions?.includes('SUPER_ADMIN'));
   const canEditSettings = user?.role === 'ADMIN' || user?.role === 'MANAGER';
 
   const [stages, setStages] = useState<PipelineStage[]>([]);
@@ -435,7 +436,7 @@ export function SettingsPage() {
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-          {isAdmin ? (
+          {isSuperAdmin ? (
             <button
               type="button"
               onClick={handlePurgeExpired}
@@ -445,10 +446,12 @@ export function SettingsPage() {
               <span>Run Retention Cleanup Now</span>
             </button>
           ) : (
-            <span />
+            <span className="text-[11px] text-slate-400">
+              {isAdmin ? 'Super Admin privilege required for retention cleanup & policy changes.' : ''}
+            </span>
           )}
 
-          {canEditSettings && (
+          {isSuperAdmin && (
             <button
               type="submit"
               disabled={savingPolicy}
@@ -462,7 +465,7 @@ export function SettingsPage() {
       </form>
 
       {/* Database Backup & Restore */}
-      {isAdmin && (
+      {isSuperAdmin && (
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-4">
           <div className="flex items-center gap-3">
             <Database className="w-5 h-5 text-brand-600" />

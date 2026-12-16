@@ -21,14 +21,15 @@ import {
   stopCampaign,
   updateCampaignSettings,
 } from '../services/autoDialer.service';
+import { getAccessibleUserIdsForUser, getManagedTeamUserIds, isEmployeeRole } from '../services/rbac.service';
 
 export const autoDialerRouter = Router();
 autoDialerRouter.use(requireAuth);
 
 function hasBroadCampaignAccess(req: Request): boolean {
   const user = req.user!;
-  if (user.role === UserRole.SALESPERSON) return false;
-  return user.role === UserRole.ADMIN || Boolean(user.canViewAllLeads);
+  if (isEmployeeRole(user.role)) return false;
+  return user.role === UserRole.ADMIN || user.role === UserRole.CEO || Boolean(user.canViewAllLeads);
 }
 
 async function authorizeCampaignAccess(
@@ -52,25 +53,28 @@ async function authorizeCampaignAccess(
   }
 
   const user = req.user!;
-  const isAdminOrManager = user.role === UserRole.ADMIN || user.role === UserRole.MANAGER;
+  const isAdmin = user.role === UserRole.ADMIN || user.isSuperAdmin;
+  const isManagerTeamOwner =
+    user.role === UserRole.MANAGER &&
+    (user.canViewAllLeads || (await getManagedTeamUserIds(user.id)).includes(campaign.salespersonId));
   const isOwner = campaign.salespersonId === user.id;
 
   if (mode === 'read') {
-    if (!isOwner && !hasBroadCampaignAccess(req)) {
+    if (!isOwner && !hasBroadCampaignAccess(req) && !isManagerTeamOwner) {
       throw new AppError('You can only access your own auto dialer campaigns', 403, 'FORBIDDEN');
     }
     return campaign;
   }
 
   if (mode === 'control') {
-    if (!isOwner && !isAdminOrManager) {
+    if (!isOwner && !isAdmin && !isManagerTeamOwner) {
       throw new AppError('You do not have permission to control this campaign', 403, 'FORBIDDEN');
     }
     return campaign;
   }
 
   // manage (add leads / delete)
-  if (!isAdminOrManager && !isOwner) {
+  if (!isAdmin && !isManagerTeamOwner && !isOwner) {
     throw new AppError('You do not have permission to modify this campaign', 403, 'FORBIDDEN');
   }
 
@@ -125,9 +129,8 @@ async function resolveCandidateLeadIds(params: {
   filters?: z.infer<typeof filtersSchema>;
 }): Promise<string[]> {
   const user = params.req.user!;
-  const hasBroadLeadScope =
-    user.role !== UserRole.SALESPERSON &&
-    (user.role === UserRole.ADMIN || Boolean(user.canViewAllLeads));
+  const accessibleIds = await getAccessibleUserIdsForUser(user);
+  const hasBroadLeadScope = accessibleIds === null;
 
   if (params.leadIds && params.leadIds.length > 0) {
     const requestedIds = params.allowDuplicateLeads
@@ -137,7 +140,7 @@ async function resolveCandidateLeadIds(params: {
     const found = await prisma.lead.findMany({
       where: {
         id: { in: requestedIds },
-        ...(!hasBroadLeadScope ? { assignedToId: user.id } : {}),
+        ...(accessibleIds !== null ? { assignedToId: { in: accessibleIds } } : {}),
       },
       select: { id: true },
     });
@@ -157,8 +160,8 @@ async function resolveCandidateLeadIds(params: {
   }
   if (filters?.unassignedOnly && hasBroadLeadScope) {
     where.assignedToId = null;
-  } else if (!hasBroadLeadScope) {
-    where.assignedToId = user.id;
+  } else if (accessibleIds !== null) {
+    where.assignedToId = { in: accessibleIds };
   }
   if (filters?.search?.trim()) {
     const q = filters.search.trim();

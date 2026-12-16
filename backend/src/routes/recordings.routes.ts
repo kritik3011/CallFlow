@@ -22,6 +22,8 @@ import {
   saveEncryptedAudioFile,
 } from '../services/recordingStorage.service';
 import { getRecordingPolicy } from '../services/recordingPolicy.service';
+import { extractRequestMeta, recordAuditLog } from '../services/audit.service';
+import { resolveUserPermissions } from '../services/rbac.service';
 import {
   assertCanAccessRecording,
   buildRecordingWhere,
@@ -121,6 +123,8 @@ async function authenticateStreamRequest(req: Request, res: Response): Promise<A
       role: true,
       isActive: true,
       canViewAllLeads: true,
+      isSuperAdmin: true,
+      managerId: true,
       darkMode: true,
     },
   });
@@ -128,13 +132,23 @@ async function authenticateStreamRequest(req: Request, res: Response): Promise<A
     throw new AppError('User account is inactive or missing', 401, 'ACCOUNT_INACTIVE');
   }
 
+  const permissions = await resolveUserPermissions(
+    user.id,
+    user.role,
+    user.isSuperAdmin,
+    user.canViewAllLeads,
+  );
+
   req.user = {
     id: user.id,
     email: user.email,
     name: user.name,
     role: user.role,
     canViewAllLeads: user.canViewAllLeads,
+    isSuperAdmin: user.isSuperAdmin,
+    managerId: user.managerId,
     darkMode: user.darkMode,
+    permissions,
   };
   return req.user;
 }
@@ -463,7 +477,7 @@ recordingsRouter.get('/:id/play', async (req: Request, res: Response, next: Next
     if (!rec || rec.deletedAt) {
       throw new AppError('Recording not found', 404, 'RECORDING_NOT_FOUND');
     }
-    assertCanAccessRecording(authUser, rec);
+    await assertCanAccessRecording(authUser, rec);
 
     if (rec.recordingStatus !== RecordingStatus.COMPLETED || (!rec.storageKey && !rec.encryptedBlob)) {
       throw new AppError('Recording audio is not available for playback', 400, 'RECORDING_UNAVAILABLE');
@@ -532,7 +546,7 @@ recordingsRouter.use(requireAuth);
 
 recordingsRouter.get('/analytics', async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const where = buildRecordingWhere(req.user!, req.query as Record<string, unknown>);
+    const where = await buildRecordingWhere(req.user!, req.query as Record<string, unknown>);
     const analytics = await computeRecordingAnalytics(where);
     res.json({ success: true, data: analytics });
   } catch (err) {
@@ -543,7 +557,7 @@ recordingsRouter.get('/analytics', async (req: Request, res: Response, next: Nex
 recordingsRouter.get('/export', async (req: Request, res: Response, next: NextFunction) => {
   try {
     const format = req.query.format === 'csv' ? 'csv' : 'xlsx';
-    const where = buildRecordingWhere(req.user!, req.query as Record<string, unknown>);
+    const where = await buildRecordingWhere(req.user!, req.query as Record<string, unknown>);
 
     const [recordings, analytics] = await Promise.all([
       prisma.callRecording.findMany({
@@ -705,7 +719,7 @@ recordingsRouter.get('/', async (req: Request, res: Response, next: NextFunction
   try {
     const page = Math.max(1, Number(req.query.page || 1));
     const pageSize = Math.min(100, Math.max(1, Number(req.query.pageSize || 20)));
-    const where = buildRecordingWhere(req.user!, req.query as Record<string, unknown>);
+    const where = await buildRecordingWhere(req.user!, req.query as Record<string, unknown>);
 
     const [items, total, policy, analytics] = await Promise.all([
       prisma.callRecording.findMany({
@@ -752,7 +766,7 @@ recordingsRouter.get('/:id', async (req: Request, res: Response, next: NextFunct
     if (!rec || rec.deletedAt) {
       throw new AppError('Recording not found', 404, 'RECORDING_NOT_FOUND');
     }
-    assertCanAccessRecording(req.user!, rec);
+    await assertCanAccessRecording(req.user!, rec);
 
     res.json({
       success: true,
@@ -776,7 +790,7 @@ recordingsRouter.get('/:id/download', async (req: Request, res: Response, next: 
     if (!rec || rec.deletedAt) {
       throw new AppError('Recording not found', 404, 'RECORDING_NOT_FOUND');
     }
-    assertCanAccessRecording(req.user!, rec);
+    await assertCanAccessRecording(req.user!, rec);
 
     if (!canDownloadRecording(req.user!, policy)) {
       throw new AppError('Downloading call recordings is disabled for your role by policy', 403, 'DOWNLOAD_FORBIDDEN');
@@ -864,6 +878,21 @@ recordingsRouter.delete(
             },
           },
         });
+      });
+
+      const meta = extractRequestMeta(req);
+      await recordAuditLog({
+        actorId: req.user!.id,
+        action: 'RECORDING_DELETED',
+        resourceType: 'CALL_RECORDING',
+        resourceId: rec.id,
+        ipAddress: meta.ipAddress,
+        userAgent: meta.userAgent,
+        details: {
+          leadId: rec.leadId,
+          deletionReason: body.reason,
+          deletedAt: deletedAt.toISOString(),
+        },
       });
 
       res.json({

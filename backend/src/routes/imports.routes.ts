@@ -1,7 +1,8 @@
 import { Router, Request, Response, NextFunction } from 'express';
 import crypto from 'crypto';
 import ExcelJS from 'exceljs';
-import { DuplicateStrategy, UserRole } from '@prisma/client';
+import { DuplicateStrategy } from '@prisma/client';
+import { getAccessibleUserIdsForUser } from '../services/rbac.service';
 import { z } from 'zod';
 import { requireAuth } from '../middleware/auth';
 import { uploadSpreadsheet } from '../middleware/upload';
@@ -174,9 +175,9 @@ importsRouter.post('/preview', async (req: Request, res: Response, next: NextFun
       throw new AppError('No rows available to preview', 400, 'NO_DATA_ROWS');
     }
 
+    const accessibleIds = await getAccessibleUserIdsForUser(req.user!);
     const canAssignOther =
-      req.user!.role !== UserRole.SALESPERSON &&
-      (req.user!.role === UserRole.ADMIN || Boolean(req.user!.canViewAllLeads));
+      accessibleIds === null || (body.assignToUserId ? accessibleIds.includes(body.assignToUserId) : false);
     const targetOwnerId = canAssignOther ? body.assignToUserId || req.user!.id : req.user!.id;
 
     const summary = await evaluateImportRows(rows, body.mapping as ColumnMapping, targetOwnerId);
@@ -213,9 +214,9 @@ importsRouter.post('/error-report', async (req: Request, res: Response, next: Ne
       throw new AppError('No rows provided for error report', 400, 'NO_DATA_ROWS');
     }
 
+    const accessibleIdsForErr = await getAccessibleUserIdsForUser(req.user!);
     const canAssignOther =
-      req.user!.role !== UserRole.SALESPERSON &&
-      (req.user!.role === UserRole.ADMIN || Boolean(req.user!.canViewAllLeads));
+      accessibleIdsForErr === null || (body.assignToUserId ? accessibleIdsForErr.includes(body.assignToUserId) : false);
     const targetOwnerId = canAssignOther ? body.assignToUserId || req.user!.id : req.user!.id;
 
     const summary = await evaluateImportRows(rows, body.mapping as ColumnMapping, targetOwnerId);
@@ -253,13 +254,14 @@ importsRouter.post('/commit', async (req: Request, res: Response, next: NextFunc
       throw new AppError('No rows to import', 400, 'NO_DATA_ROWS');
     }
 
+    const accessibleIdsForCommit = await getAccessibleUserIdsForUser(req.user!);
     if (
       body.assignToUserId &&
       body.assignToUserId !== req.user!.id &&
-      (req.user!.role === UserRole.SALESPERSON ||
-        (req.user!.role !== UserRole.ADMIN && !req.user!.canViewAllLeads))
+      accessibleIdsForCommit !== null &&
+      !accessibleIdsForCommit.includes(body.assignToUserId)
     ) {
-      throw new AppError('You can only assign imported leads to your own sheet', 403, 'FORBIDDEN');
+      throw new AppError('You can only assign imported leads to your own sheet or team', 403, 'FORBIDDEN');
     }
 
     const history = await commitLeadImport({
@@ -289,11 +291,9 @@ importsRouter.get('/history', async (req: Request, res: Response, next: NextFunc
     const pageSize = Math.min(100, Math.max(1, Number(req.query.pageSize || 20)));
     const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
 
-    const canViewAllHistory =
-      req.user!.role !== UserRole.SALESPERSON &&
-      (req.user!.role === UserRole.ADMIN || Boolean(req.user!.canViewAllLeads));
+    const accessibleIdsForHistory = await getAccessibleUserIdsForUser(req.user!);
     const where = {
-      ...(!canViewAllHistory ? { importedById: req.user!.id } : {}),
+      ...(accessibleIdsForHistory !== null ? { importedById: { in: accessibleIdsForHistory } } : {}),
       ...(search
         ? {
             originalFileName: {
@@ -344,10 +344,10 @@ importsRouter.get('/history/:id/error-report', async (req: Request, res: Respons
       throw new AppError('Import history record not found', 404, 'NOT_FOUND');
     }
 
+    const accessibleIdsForErrReport = await getAccessibleUserIdsForUser(req.user!);
     if (
-      (req.user!.role === UserRole.SALESPERSON ||
-        (req.user!.role !== UserRole.ADMIN && !req.user!.canViewAllLeads)) &&
-      record.importedById !== req.user!.id
+      accessibleIdsForErrReport !== null &&
+      (!record.importedById || !accessibleIdsForErrReport.includes(record.importedById))
     ) {
       throw new AppError('Forbidden', 403, 'FORBIDDEN');
     }

@@ -59,8 +59,12 @@ export function LeadsPage() {
   const { user } = useAuth();
   const { startCall, connectedDevice, openPairModal } = usePhone();
   const isAdmin = user?.role === 'ADMIN';
-  const isManagerOrAdmin = user?.role === 'ADMIN' || user?.role === 'MANAGER';
-  const hasTeamView = user?.role === 'ADMIN' || Boolean(user?.canViewAllLeads);
+  const isManagerOrAdmin = user?.role === 'ADMIN' || user?.role === 'MANAGER' || user?.role === 'CEO';
+  const hasTeamView =
+    user?.role === 'CEO' ||
+    user?.role === 'ADMIN' ||
+    user?.role === 'MANAGER' ||
+    Boolean(user?.canViewAllLeads);
   const [scopeMine, setScopeMine] = useState(false);
 
   const [leads, setLeads] = useState<LeadItem[]>([]);

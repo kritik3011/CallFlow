@@ -10,6 +10,8 @@ import {
   purgeExpiredRecordings,
   saveRecordingPolicy,
 } from '../services/recordingPolicy.service';
+import { extractRequestMeta, recordAuditLog } from '../services/audit.service';
+import { hasPermission, PERMISSION_KEYS, requireSuperAdmin } from '../services/rbac.service';
 
 export const settingsRouter = Router();
 settingsRouter.use(requireAuth);
@@ -168,10 +170,11 @@ settingsRouter.put(
   }
 );
 
-// Database Backup & Restore (Admin only)
+// Database Backup & Restore (Super Admin only)
 settingsRouter.get(
   '/backup',
   requireRole(UserRole.ADMIN),
+  requireSuperAdmin,
   async (_req: Request, res: Response, next: NextFunction) => {
     try {
       const [
@@ -396,8 +399,17 @@ settingsRouter.post(
     try {
       const body = resetDashboardSchema.parse(req.body ?? {});
 
-      if (body.mode === 'FULL_CRM' && req.user!.role !== UserRole.ADMIN) {
-        throw new AppError('Only Administrators can clear all leads and imports', 403, 'FORBIDDEN');
+      if (body.mode === 'FULL_CRM') {
+        if (
+          req.user!.role !== UserRole.ADMIN ||
+          (!req.user!.isSuperAdmin && !hasPermission(req.user, PERMISSION_KEYS.SUPER_ADMIN))
+        ) {
+          throw new AppError(
+            'Super Admin permission is required to wipe all leads and CRM imports',
+            403,
+            'SUPER_ADMIN_REQUIRED'
+          );
+        }
       }
 
       const result = await prisma.$transaction(
@@ -489,11 +501,21 @@ const recordingPolicySchema = z.object({
 
 settingsRouter.put(
   '/recording-policy',
-  requireRole(UserRole.ADMIN, UserRole.MANAGER),
+  requireRole(UserRole.ADMIN),
+  requireSuperAdmin,
   async (req: Request, res: Response, next: NextFunction) => {
     try {
       const body = recordingPolicySchema.parse(req.body);
       const updated = await saveRecordingPolicy(body, req.user!.id);
+      const meta = extractRequestMeta(req);
+      await recordAuditLog({
+        actorId: req.user!.id,
+        action: 'RECORDING_POLICY_UPDATED',
+        resourceType: 'SYSTEM_SETTING',
+        ipAddress: meta.ipAddress,
+        userAgent: meta.userAgent,
+        details: body,
+      });
       res.json({ success: true, data: updated });
     } catch (err) {
       next(err);
@@ -504,9 +526,19 @@ settingsRouter.put(
 settingsRouter.post(
   '/recording-retention/purge',
   requireRole(UserRole.ADMIN),
+  requireSuperAdmin,
   async (req: Request, res: Response, next: NextFunction) => {
     try {
       const purgedCount = await purgeExpiredRecordings(req.user!.id);
+      const meta = extractRequestMeta(req);
+      await recordAuditLog({
+        actorId: req.user!.id,
+        action: 'RECORDING_RETENTION_PURGE',
+        resourceType: 'CALL_RECORDING',
+        ipAddress: meta.ipAddress,
+        userAgent: meta.userAgent,
+        details: { purgedCount },
+      });
       res.json({ success: true, data: { purgedCount } });
     } catch (err) {
       next(err);

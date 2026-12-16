@@ -23,6 +23,7 @@ import {
   resolveConnectedDeviceForUser,
 } from '../services/wsHub';
 import { onAutoDialerCallEnded } from '../services/autoDialer.service';
+import { getAccessibleUserIdsForUser } from '../services/rbac.service';
 
 export const callsRouter = Router();
 
@@ -208,12 +209,13 @@ callsRouter.get('/', async (req: Request, res: Response, next: NextFunction) => 
     const andFilters: Prisma.CallLogWhereInput[] = [];
 
     const scopeMine = req.query.scope === 'mine';
-    const canViewAllCalls =
-      !scopeMine &&
-      req.user!.role !== UserRole.SALESPERSON &&
-      (req.user!.role === UserRole.ADMIN || Boolean(req.user!.canViewAllLeads));
-    if (!canViewAllCalls) {
-      andFilters.push({ userId: req.user!.id });
+    const accessibleIds = scopeMine ? [req.user!.id] : await getAccessibleUserIdsForUser(req.user!);
+    if (accessibleIds !== null) {
+      if (userId && accessibleIds.includes(userId)) {
+        andFilters.push({ userId });
+      } else {
+        andFilters.push({ userId: { in: accessibleIds } });
+      }
     } else if (userId) {
       andFilters.push({ userId });
     }
@@ -354,12 +356,9 @@ callsRouter.post('/dispatch', async (req: Request, res: Response, next: NextFunc
       if (!lead) {
         throw new AppError('Lead not found', 404, 'LEAD_NOT_FOUND');
       }
-      if (
-        (req.user!.role === UserRole.SALESPERSON ||
-          (req.user!.role !== UserRole.ADMIN && !req.user!.canViewAllLeads)) &&
-        lead.assignedToId !== req.user!.id
-      ) {
-        throw new AppError('You can only call leads assigned to you', 403, 'FORBIDDEN');
+      const accessibleIds = await getAccessibleUserIdsForUser(req.user!);
+      if (accessibleIds !== null && (!lead.assignedToId || !accessibleIds.includes(lead.assignedToId))) {
+        throw new AppError('You can only call leads assigned to you or your team', 403, 'FORBIDDEN');
       }
     }
 

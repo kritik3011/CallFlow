@@ -13,6 +13,7 @@ import { requireAuth } from '../middleware/auth';
 import { prisma } from '../db/prisma';
 import { csvEscape, generateLeadsUpdatesExport } from '../services/leadExport.service';
 import { buildRecordingWhere, computeRecordingAnalytics } from '../services/recordings.service';
+import { getAccessibleUserIdsForUser } from '../services/rbac.service';
 
 export const analyticsRouter = Router();
 analyticsRouter.use(requireAuth);
@@ -51,34 +52,44 @@ function isAnsweredCall(call: { state: CallState; durationSeconds: number }): bo
 
 analyticsRouter.get('/overview', async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const canViewAll =
-      req.user!.role !== UserRole.SALESPERSON &&
-      (req.user!.role === UserRole.ADMIN || Boolean(req.user!.canViewAllLeads));
-
-    const filterUserId =
-      canViewAll && typeof req.query.userId === 'string' && req.query.userId.trim()
+    const accessibleIds = await getAccessibleUserIdsForUser(req.user!);
+    const requestedUserId =
+      typeof req.query.userId === 'string' && req.query.userId.trim()
         ? req.query.userId.trim()
-        : !canViewAll
-          ? req.user!.id
-          : undefined;
+        : undefined;
 
+    const scopedUserIds: string[] | undefined =
+      accessibleIds === null
+        ? requestedUserId
+          ? [requestedUserId]
+          : undefined
+        : requestedUserId && accessibleIds.includes(requestedUserId)
+          ? [requestedUserId]
+          : accessibleIds;
+
+    const filterUserId = scopedUserIds && scopedUserIds.length === 1 ? scopedUserIds[0] : undefined;
     const dateRange = parseDateRange(req.query.dateFrom, req.query.dateTo);
 
     const callWhere: Prisma.CallLogWhereInput = {
-      ...(filterUserId ? { userId: filterUserId } : {}),
+      ...(scopedUserIds ? { userId: { in: scopedUserIds } } : {}),
       ...(dateRange ? { startedAt: dateRange } : {}),
     };
 
     const leadWhere: Prisma.LeadWhereInput = {
-      ...(filterUserId ? { assignedToId: filterUserId } : {}),
+      ...(scopedUserIds ? { assignedToId: { in: scopedUserIds } } : {}),
       ...(dateRange ? { createdAt: dateRange } : {}),
     };
 
     const followUpWhere: Prisma.FollowUpWhereInput = {
-      ...(filterUserId ? { assignedToId: filterUserId } : {}),
+      ...(scopedUserIds ? { assignedToId: { in: scopedUserIds } } : {}),
       status: FollowUpStatus.COMPLETED,
       ...(dateRange ? { completedAt: dateRange } : {}),
     };
+
+    const recordingAnalyticsWhere = await buildRecordingWhere(
+      req.user!,
+      req.query as Record<string, unknown>
+    );
 
     const [calls, leads, completedFollowUps, allUsers, recentCalls, recordingStats] = await Promise.all([
       prisma.callLog.findMany({
@@ -119,7 +130,7 @@ analyticsRouter.get('/overview', async (req: Request, res: Response, next: NextF
         select: { id: true, assignedToId: true },
       }),
       prisma.user.findMany({
-        where: canViewAll ? undefined : { id: req.user!.id },
+        where: accessibleIds === null ? undefined : { id: { in: accessibleIds } },
         select: { id: true, name: true, email: true, role: true, isActive: true },
         orderBy: [{ role: 'asc' }, { name: 'asc' }],
       }),
@@ -142,7 +153,7 @@ analyticsRouter.get('/overview', async (req: Request, res: Response, next: NextF
           user: { select: { id: true, name: true, email: true, role: true } },
         },
       }),
-      computeRecordingAnalytics(buildRecordingWhere(req.user!, req.query as Record<string, unknown>)),
+      computeRecordingAnalytics(recordingAnalyticsWhere),
     ]);
 
     const totalCalls = calls.length;
@@ -402,21 +413,24 @@ analyticsRouter.get('/export', async (req: Request, res: Response, next: NextFun
           ? 'performance'
           : 'calls';
     const format = req.query.format === 'csv' ? 'csv' : 'xlsx';
-    const canViewAll =
-      req.user!.role !== UserRole.SALESPERSON &&
-      (req.user!.role === UserRole.ADMIN || Boolean(req.user!.canViewAllLeads));
-
-    const filterUserId =
-      canViewAll && typeof req.query.userId === 'string' && req.query.userId.trim()
+    const accessibleIds = await getAccessibleUserIdsForUser(req.user!);
+    const requestedUserId =
+      typeof req.query.userId === 'string' && req.query.userId.trim()
         ? req.query.userId.trim()
-        : !canViewAll
-          ? req.user!.id
-          : undefined;
+        : undefined;
+    const scopedUserIds: string[] | undefined =
+      accessibleIds === null
+        ? requestedUserId
+          ? [requestedUserId]
+          : undefined
+        : requestedUserId && accessibleIds.includes(requestedUserId)
+          ? [requestedUserId]
+          : accessibleIds;
     const dateRange = parseDateRange(req.query.dateFrom, req.query.dateTo);
 
     if (type === 'leads') {
       const leadWhere: Prisma.LeadWhereInput = {
-        ...(filterUserId ? { assignedToId: filterUserId } : {}),
+        ...(scopedUserIds ? { assignedToId: { in: scopedUserIds } } : {}),
         ...(dateRange ? { createdAt: dateRange } : {}),
       };
       const result = await generateLeadsUpdatesExport(leadWhere, format);
@@ -432,7 +446,7 @@ analyticsRouter.get('/export', async (req: Request, res: Response, next: NextFun
     if (type === 'calls') {
       const calls = await prisma.callLog.findMany({
         where: {
-          ...(filterUserId ? { userId: filterUserId } : {}),
+          ...(scopedUserIds ? { userId: { in: scopedUserIds } } : {}),
           ...(dateRange ? { startedAt: dateRange } : {}),
         },
         orderBy: { startedAt: 'desc' },
@@ -475,21 +489,21 @@ analyticsRouter.get('/export', async (req: Request, res: Response, next: NextFun
       ]);
     } else if (type === 'performance') {
       const users = await prisma.user.findMany({
-        where: filterUserId ? { id: filterUserId } : canViewAll ? undefined : { id: req.user!.id },
+        where: scopedUserIds ? { id: { in: scopedUserIds } } : undefined,
         select: { id: true, name: true, email: true, role: true },
         orderBy: { name: 'asc' },
       });
       const [calls, leads] = await Promise.all([
         prisma.callLog.findMany({
           where: {
-            ...(filterUserId ? { userId: filterUserId } : {}),
+            ...(scopedUserIds ? { userId: { in: scopedUserIds } } : {}),
             ...(dateRange ? { startedAt: dateRange } : {}),
           },
           select: { userId: true, state: true, durationSeconds: true, leadId: true },
         }),
         prisma.lead.findMany({
           where: {
-            ...(filterUserId ? { assignedToId: filterUserId } : {}),
+            ...(scopedUserIds ? { assignedToId: { in: scopedUserIds } } : {}),
             ...(dateRange ? { createdAt: dateRange } : {}),
           },
           select: { assignedToId: true, status: true, callCount: true },
@@ -534,7 +548,7 @@ analyticsRouter.get('/export', async (req: Request, res: Response, next: NextFun
     }
 
     const recAnalytics = await computeRecordingAnalytics(
-      buildRecordingWhere(req.user!, req.query as Record<string, unknown>)
+      await buildRecordingWhere(req.user!, req.query as Record<string, unknown>)
     );
     const recSheet = wb.addWorksheet('Recording Analytics');
     recSheet.addRow(['Salesperson', 'Email', 'Total Attempts', 'Recorded Calls', 'Failed', 'Success Rate (%)', 'Recording Duration (s)']);
