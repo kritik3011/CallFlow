@@ -467,6 +467,7 @@ model CallRecording {
   deviceId           String?
   fileName           String?
   storageKey         String?
+  encryptedBlob      Bytes?
   fileSize           Int             @default(0)
   duration           Int             @default(0)
   mimeType           String?

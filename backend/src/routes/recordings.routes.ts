@@ -14,9 +14,9 @@ import { csvEscape } from '../services/leadExport.service';
 import {
   ALLOWED_AUDIO_EXTENSIONS,
   ALLOWED_AUDIO_MIME_TYPES,
-  createDecryptedAudioStream,
+  createDecryptedAudioStreamFromSource,
   deleteEncryptedAudioFile,
-  getEncryptedAudioMetadata,
+  getEncryptedAudioMetadataFromSource,
   getTempUploadDir,
   inferAudioMimeType,
   saveEncryptedAudioFile,
@@ -325,7 +325,7 @@ recordingsRouter.post(
       }
 
       const recordingId = existing?.id ?? crypto.randomUUID();
-      const { storageKey, fileSize, sha256 } = await saveEncryptedAudioFile(tempPath, recordingId);
+      const { storageKey, fileSize, sha256, encryptedBlob } = await saveEncryptedAudioFile(tempPath, recordingId);
 
       if (body.sha256 && body.sha256.toLowerCase() !== sha256.toLowerCase()) {
         await deleteEncryptedAudioFile(storageKey);
@@ -347,6 +347,7 @@ recordingsRouter.post(
             deviceId: caller.deviceId ?? callLog.deviceId,
             fileName: path.basename(req.file!.originalname || `call-${callLog.id}.m4a`),
             storageKey,
+            encryptedBlob: encryptedBlob ? Uint8Array.from(encryptedBlob) : null,
             fileSize,
             duration: safeDuration,
             mimeType,
@@ -374,6 +375,7 @@ recordingsRouter.post(
             deviceId: caller.deviceId ?? callLog.deviceId,
             fileName: path.basename(req.file!.originalname || `call-${callLog.id}.m4a`),
             storageKey,
+            encryptedBlob: encryptedBlob ? Uint8Array.from(encryptedBlob) : null,
             fileSize,
             duration: safeDuration,
             mimeType,
@@ -463,11 +465,11 @@ recordingsRouter.get('/:id/play', async (req: Request, res: Response, next: Next
     }
     assertCanAccessRecording(authUser, rec);
 
-    if (rec.recordingStatus !== RecordingStatus.COMPLETED || !rec.storageKey) {
+    if (rec.recordingStatus !== RecordingStatus.COMPLETED || (!rec.storageKey && !rec.encryptedBlob)) {
       throw new AppError('Recording audio is not available for playback', 400, 'RECORDING_UNAVAILABLE');
     }
 
-    const { plaintextSize } = await getEncryptedAudioMetadata(rec.storageKey);
+    const { plaintextSize } = await getEncryptedAudioMetadataFromSource(rec.storageKey, rec.encryptedBlob);
     const mimeType = rec.mimeType || 'audio/mp4';
     const rangeHeader = req.headers.range;
 
@@ -509,7 +511,7 @@ recordingsRouter.get('/:id/play', async (req: Request, res: Response, next: Next
       res.setHeader('Content-Range', `bytes ${start}-${end}/${plaintextSize}`);
       res.setHeader('Content-Length', String(chunkSize));
 
-      const stream = await createDecryptedAudioStream(rec.storageKey, start, end);
+      const stream = await createDecryptedAudioStreamFromSource(rec.storageKey, rec.encryptedBlob, start, end);
       stream.on('error', next);
       stream.pipe(res);
       return;
@@ -517,7 +519,7 @@ recordingsRouter.get('/:id/play', async (req: Request, res: Response, next: Next
 
     res.status(200);
     res.setHeader('Content-Length', String(plaintextSize));
-    const stream = await createDecryptedAudioStream(rec.storageKey, 0, plaintextSize - 1);
+    const stream = await createDecryptedAudioStreamFromSource(rec.storageKey, rec.encryptedBlob, 0, plaintextSize - 1);
     stream.on('error', next);
     stream.pipe(res);
   } catch (err) {
@@ -780,11 +782,11 @@ recordingsRouter.get('/:id/download', async (req: Request, res: Response, next: 
       throw new AppError('Downloading call recordings is disabled for your role by policy', 403, 'DOWNLOAD_FORBIDDEN');
     }
 
-    if (rec.recordingStatus !== RecordingStatus.COMPLETED || !rec.storageKey) {
+    if (rec.recordingStatus !== RecordingStatus.COMPLETED || (!rec.storageKey && !rec.encryptedBlob)) {
       throw new AppError('Recording file is unavailable', 400, 'RECORDING_UNAVAILABLE');
     }
 
-    const { plaintextSize } = await getEncryptedAudioMetadata(rec.storageKey);
+    const { plaintextSize } = await getEncryptedAudioMetadataFromSource(rec.storageKey, rec.encryptedBlob);
     const downloadName = (rec.fileName || `callflow-recording-${rec.id}.m4a`).replace(/["\r\n]/g, '_');
 
     await prisma.activityLog.create({
@@ -802,7 +804,7 @@ recordingsRouter.get('/:id/download', async (req: Request, res: Response, next: 
     res.setHeader('Content-Disposition', `attachment; filename="${downloadName}"`);
     res.setHeader('Cache-Control', 'private, no-store');
 
-    const stream = await createDecryptedAudioStream(rec.storageKey, 0, plaintextSize - 1);
+    const stream = await createDecryptedAudioStreamFromSource(rec.storageKey, rec.encryptedBlob, 0, plaintextSize - 1);
     stream.on('error', next);
     stream.pipe(res);
   } catch (err) {
@@ -837,6 +839,7 @@ recordingsRouter.delete(
           where: { id: rec.id },
           data: {
             storageKey: null,
+            encryptedBlob: null,
             fileName: null,
             sha256: null,
             deletedAt,

@@ -278,6 +278,18 @@ describe('Call Recording, Encrypted Storage, HTTP Range Streaming & RBAC', () =>
     expect(rangeMid.headers['content-range']).toBe('bytes 20-50/256');
     expect(Buffer.compare(rangeMid.body, sampleAudio.subarray(20, 51))).toBe(0);
 
+    // Ephemeral disk loss recovery: even if disk file is deleted (e.g. Render redeploy), playback streams from Postgres encryptedBlob
+    fs.unlinkSync(encryptedDiskPath);
+    expect(fs.existsSync(encryptedDiskPath)).toBe(false);
+    const rangeAfterDiskWipe = await request(app)
+      .get(`/api/recordings/${recordingId}/play`)
+      .set('Authorization', `Bearer ${salesToken}`)
+      .set('Range', 'bytes=20-50')
+      .buffer(true)
+      .parse(binaryParser);
+    expect(rangeAfterDiskWipe.status).toBe(206);
+    expect(Buffer.compare(rangeAfterDiskWipe.body, sampleAudio.subarray(20, 51))).toBe(0);
+
     // 8. Lead recordings chronological endpoint
     const leadRecsRes = await request(app)
       .get(`/api/leads/${assignedLeadId}/recordings`)

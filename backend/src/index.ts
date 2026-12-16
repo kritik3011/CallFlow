@@ -60,6 +60,7 @@ export function createApp(dbMode: 'external' | 'embedded' = 'external') {
               'app://.',
             ],
       credentials: true,
+      exposedHeaders: ['Content-Range', 'Accept-Ranges', 'Content-Length', 'Content-Disposition'],
     })
   );
   app.use(express.json({ limit: '50mb' }));

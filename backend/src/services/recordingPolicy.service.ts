@@ -89,6 +89,7 @@ export async function purgeExpiredRecordings(triggeredByUserId?: string): Promis
         where: { id: item.id },
         data: {
           storageKey: null,
+          encryptedBlob: null,
           fileName: null,
           sha256: null,
           deletedAt: now,

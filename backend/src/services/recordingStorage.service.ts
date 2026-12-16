@@ -4,8 +4,10 @@ import path from 'path';
 import { Readable, Transform } from 'stream';
 import { pipeline } from 'stream/promises';
 import { env } from '../config/env';
+import { AppError } from '../middleware/errorHandler';
 
 const IV_LENGTH = 16;
+const MAX_DB_PERSISTED_BLOB_BYTES = 25 * 1024 * 1024; // 25 MB encrypted audio safety cap for Postgres persistence
 
 export const ALLOWED_AUDIO_MIME_TYPES = new Set([
   'audio/mp4',
@@ -83,7 +85,7 @@ function incrementCtrIv(baseIv: Buffer, blockOffset: number): Buffer {
 export async function saveEncryptedAudioFile(
   sourceTempPath: string,
   recordingId: string
-): Promise<{ storageKey: string; fileSize: number; sha256: string }> {
+): Promise<{ storageKey: string; fileSize: number; sha256: string; encryptedBlob: Buffer | null }> {
   const now = new Date();
   const year = String(now.getUTCFullYear());
   const month = String(now.getUTCMonth() + 1).padStart(2, '0');
@@ -120,7 +122,12 @@ export async function saveEncryptedAudioFile(
   const cipher = crypto.createCipheriv('aes-256-ctr', key, iv);
   await pipeline(fs.createReadStream(sourceTempPath), cipher, out);
 
-  return { storageKey, fileSize, sha256 };
+  const encryptedBlob =
+    fileSize + IV_LENGTH <= MAX_DB_PERSISTED_BLOB_BYTES
+      ? await fs.promises.readFile(destPath).catch(() => null)
+      : null;
+
+  return { storageKey, fileSize, sha256, encryptedBlob };
 }
 
 export async function getEncryptedAudioMetadata(storageKey: string): Promise<{ iv: Buffer; plaintextSize: number }> {
@@ -194,6 +201,87 @@ export async function createDecryptedAudioStream(
   decipher.on('error', (err) => slicer.destroy(err));
 
   return slicer;
+}
+
+export async function getEncryptedAudioMetadataFromSource(
+  storageKey: string | null | undefined,
+  encryptedBlob: Uint8Array | Buffer | null | undefined
+): Promise<{ iv: Buffer; plaintextSize: number; fromBlob: boolean }> {
+  if (storageKey) {
+    try {
+      const meta = await getEncryptedAudioMetadata(storageKey);
+      return { ...meta, fromBlob: false };
+    } catch {
+      // Fall through to Postgres encryptedBlob if ephemeral disk was wiped across redeploys
+    }
+  }
+
+  if (encryptedBlob && encryptedBlob.length > IV_LENGTH) {
+    const buf = Buffer.isBuffer(encryptedBlob) ? encryptedBlob : Buffer.from(encryptedBlob);
+    // Warm disk cache asynchronously when possible
+    if (storageKey) {
+      const fullPath = resolveSafeStoragePath(storageKey);
+      fs.promises
+        .mkdir(path.dirname(fullPath), { recursive: true })
+        .then(() => fs.promises.writeFile(fullPath, buf))
+        .catch(() => {});
+    }
+    return {
+      iv: buf.subarray(0, IV_LENGTH),
+      plaintextSize: buf.length - IV_LENGTH,
+      fromBlob: true,
+    };
+  }
+
+  throw new AppError(
+    'Recording audio file is no longer present on server storage. Please record a new call.',
+    404,
+    'RECORDING_FILE_MISSING'
+  );
+}
+
+export async function createDecryptedAudioStreamFromSource(
+  storageKey: string | null | undefined,
+  encryptedBlob: Uint8Array | Buffer | null | undefined,
+  start: number,
+  end: number
+): Promise<Readable> {
+  if (storageKey) {
+    try {
+      await getEncryptedAudioMetadata(storageKey);
+      return await createDecryptedAudioStream(storageKey, start, end);
+    } catch {
+      // Fall through to Postgres encryptedBlob
+    }
+  }
+
+  if (!encryptedBlob || encryptedBlob.length <= IV_LENGTH) {
+    throw new AppError(
+      'Recording audio file is no longer present on server storage.',
+      404,
+      'RECORDING_FILE_MISSING'
+    );
+  }
+
+  const buf = Buffer.isBuffer(encryptedBlob) ? encryptedBlob : Buffer.from(encryptedBlob);
+  const plaintextSize = buf.length - IV_LENGTH;
+  if (start < 0 || end >= plaintextSize || start > end) {
+    throw new AppError('Requested byte range is invalid', 416, 'INVALID_RANGE');
+  }
+
+  const iv = buf.subarray(0, IV_LENGTH);
+  const blockIndex = Math.floor(start / IV_LENGTH);
+  const skipInFirstBlock = start % IV_LENGTH;
+  const totalBytesWanted = end - start + 1;
+  const diskStart = IV_LENGTH + blockIndex * IV_LENGTH;
+  const diskEnd = IV_LENGTH + end;
+
+  const adjustedIv = incrementCtrIv(iv, blockIndex);
+  const decipher = crypto.createDecipheriv('aes-256-ctr', getEncryptionKey(), adjustedIv);
+  const decryptedChunk = Buffer.concat([decipher.update(buf.subarray(diskStart, diskEnd + 1)), decipher.final()]);
+  const slice = decryptedChunk.subarray(skipInFirstBlock, skipInFirstBlock + totalBytesWanted);
+
+  return Readable.from(slice);
 }
 
 export async function deleteEncryptedAudioFile(storageKey: string | null | undefined): Promise<void> {

@@ -9,6 +9,7 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
+import { api } from '../api/client';
 import { downloadApiFile } from '../utils/download';
 import { buildRecordingPlayUrl, formatAudioClock } from '../utils/recordingHelpers';
 
@@ -42,15 +43,29 @@ export function RecordingPlayer({
   const [speed, setSpeed] = useState<number>(1);
   const [error, setError] = useState('');
   const [downloading, setDownloading] = useState(false);
+  const [blobSrc, setBlobSrc] = useState<string | null>(null);
+  const [triedBlobFallback, setTriedBlobFallback] = useState(false);
 
-  const srcUrl = streamToken ? buildRecordingPlayUrl(recordingId, streamToken) : '';
+  const rawStreamUrl = streamToken ? buildRecordingPlayUrl(recordingId, streamToken) : '';
+  const srcUrl = blobSrc || rawStreamUrl;
 
   useEffect(() => {
     setIsPlaying(false);
     setCurrentTime(0);
     setDuration(expectedDuration);
     setError('');
+    setTriedBlobFallback(false);
+    setBlobSrc((prev) => {
+      if (prev) URL.revokeObjectURL(prev);
+      return null;
+    });
   }, [recordingId, streamToken, expectedDuration]);
+
+  useEffect(() => {
+    return () => {
+      if (blobSrc) URL.revokeObjectURL(blobSrc);
+    };
+  }, [blobSrc]);
 
   useEffect(() => {
     const el = audioRef.current;
@@ -72,6 +87,47 @@ export function RecordingPlayer({
     );
   }
 
+  const fetchAuthenticatedBlobAndPlay = async (): Promise<boolean> => {
+    if (triedBlobFallback) return false;
+    setTriedBlobFallback(true);
+    try {
+      setIsBuffering(true);
+      const resp = await api.get(`/recordings/${recordingId}/play`, { responseType: 'blob' });
+      const nextUrl = URL.createObjectURL(resp.data as Blob);
+      setBlobSrc((prev) => {
+        if (prev) URL.revokeObjectURL(prev);
+        return nextUrl;
+      });
+      // Give React one tick to bind the blob URL to <audio> before calling play()
+      await new Promise((r) => window.setTimeout(r, 60));
+      const el = audioRef.current;
+      if (el) {
+        await el.play();
+        setIsPlaying(true);
+        setError('');
+        return true;
+      }
+      return false;
+    } catch (err: any) {
+      let msg = 'Unable to play this call recording.';
+      try {
+        const blobErr = err?.response?.data;
+        if (blobErr instanceof Blob) {
+          const parsed = JSON.parse(await blobErr.text());
+          if (parsed?.error?.message) msg = parsed.error.message;
+        } else if (err?.response?.data?.error?.message) {
+          msg = err.response.data.error.message;
+        }
+      } catch {
+        // ignore JSON parse errors
+      }
+      setError(msg);
+      return false;
+    } finally {
+      setIsBuffering(false);
+    }
+  };
+
   const togglePlayPause = async () => {
     const el = audioRef.current;
     if (!el) return;
@@ -86,8 +142,10 @@ export function RecordingPlayer({
       await el.play();
       setIsPlaying(true);
     } catch {
-      setError('Unable to stream audio recording. Please try refreshing.');
-      setIsPlaying(false);
+      const recovered = await fetchAuthenticatedBlobAndPlay();
+      if (!recovered) {
+        setIsPlaying(false);
+      }
     } finally {
       setIsBuffering(false);
     }
@@ -138,9 +196,13 @@ export function RecordingPlayer({
         onPause={() => setIsPlaying(false)}
         onPlay={() => setIsPlaying(true)}
         onError={() => {
-          setIsBuffering(false);
           setIsPlaying(false);
-          setError('Audio stream error or unsupported browser codec.');
+          if (!triedBlobFallback) {
+            void fetchAuthenticatedBlobAndPlay();
+            return;
+          }
+          setIsBuffering(false);
+          setError('Audio format unsupported by browser or recording file unavailable.');
         }}
       />
 
