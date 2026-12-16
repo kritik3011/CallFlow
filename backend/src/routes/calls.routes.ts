@@ -208,7 +208,10 @@ callsRouter.get('/', async (req: Request, res: Response, next: NextFunction) => 
     const andFilters: Prisma.CallLogWhereInput[] = [];
 
     const scopeMine = req.query.scope === 'mine';
-    const canViewAllCalls = !scopeMine && (req.user!.role === UserRole.ADMIN || Boolean(req.user!.canViewAllLeads));
+    const canViewAllCalls =
+      !scopeMine &&
+      req.user!.role !== UserRole.SALESPERSON &&
+      (req.user!.role === UserRole.ADMIN || Boolean(req.user!.canViewAllLeads));
     if (!canViewAllCalls) {
       andFilters.push({ userId: req.user!.id });
     } else if (userId) {
@@ -352,8 +355,8 @@ callsRouter.post('/dispatch', async (req: Request, res: Response, next: NextFunc
         throw new AppError('Lead not found', 404, 'LEAD_NOT_FOUND');
       }
       if (
-        req.user!.role !== UserRole.ADMIN &&
-        !req.user!.canViewAllLeads &&
+        (req.user!.role === UserRole.SALESPERSON ||
+          (req.user!.role !== UserRole.ADMIN && !req.user!.canViewAllLeads)) &&
         lead.assignedToId !== req.user!.id
       ) {
         throw new AppError('You can only call leads assigned to you', 403, 'FORBIDDEN');

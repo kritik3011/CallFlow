@@ -343,8 +343,8 @@ describe('Milestone 5: Follow-ups, Analytics, Team RBAC, Pipeline Settings & Bac
         name: 'Kritik',
         email: `kritik_${tsSep}@callflow.local`,
         password: 'Password123',
-        role: 'SALESPERSON',
-        canViewAllLeads: true, // test isolate-all resets this cleanly
+        role: 'MANAGER',
+        canViewAllLeads: true, // test isolate-all resets Manager back to separated sheet
       });
     expect(kritikRes.status).toBe(201);
     const kritikId = kritikRes.body.data.id as string;
@@ -357,9 +357,10 @@ describe('Milestone 5: Follow-ups, Analytics, Team RBAC, Pipeline Settings & Bac
         email: `jatin_${tsSep}@callflow.local`,
         password: 'Password123',
         role: 'SALESPERSON',
-        canViewAllLeads: false,
+        canViewAllLeads: true, // even if true is passed, SALESPERSON must always remain isolated
       });
     expect(jatinRes.status).toBe(201);
+    expect(jatinRes.body.data.canViewAllLeads).toBe(false);
     const jatinId = jatinRes.body.data.id as string;
 
     const isolateRes = await request(app)
@@ -434,6 +435,20 @@ describe('Milestone 5: Follow-ups, Analytics, Team RBAC, Pipeline Settings & Bac
       .set('Authorization', `Bearer ${jatinToken}`);
     expect(jatinHistory.status).toBe(200);
     expect(jatinHistory.body.data.items.every((h: any) => h.importedById === jatinId)).toBe(true);
+
+    const jatinCatalogs = await request(app)
+      .get('/api/leads/catalogs')
+      .set('Authorization', `Bearer ${jatinToken}`);
+    expect(jatinCatalogs.status).toBe(200);
+    expect(jatinCatalogs.body.data.users).toHaveLength(1);
+    expect(jatinCatalogs.body.data.users[0].id).toBe(jatinId);
+
+    const jatinTeam = await request(app)
+      .get('/api/team/users')
+      .set('Authorization', `Bearer ${jatinToken}`);
+    expect(jatinTeam.status).toBe(200);
+    expect(jatinTeam.body.data).toHaveLength(1);
+    expect(jatinTeam.body.data[0].id).toBe(jatinId);
 
     const adminMineSummary = await request(app)
       .get('/api/leads/summary?scope=mine')

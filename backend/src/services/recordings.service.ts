@@ -36,6 +36,7 @@ export function verifyRecordingStreamToken(token: string): StreamTokenPayload {
 }
 
 export function canViewAllRecordings(user: AuthUser): boolean {
+  if (user.role === UserRole.SALESPERSON) return false;
   return user.role === UserRole.ADMIN || Boolean(user.canViewAllLeads);
 }
 

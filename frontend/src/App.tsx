@@ -8,6 +8,7 @@ import { PairPhoneModal } from './components/PairPhoneModal';
 import { CallDispositionModal } from './components/CallDispositionModal';
 import { LoginPage } from './pages/LoginPage';
 import { DashboardPage } from './pages/DashboardPage';
+import { SalespersonWorkspacePage } from './pages/SalespersonWorkspacePage';
 import { LeadsPage } from './pages/LeadsPage';
 import { ImportExcelPage } from './pages/ImportExcelPage';
 import { ImportHistoryPage } from './pages/ImportHistoryPage';
@@ -48,7 +49,8 @@ function AppRoutes() {
           </ProtectedRoute>
         }
       >
-        <Route index element={<DashboardPage />} />
+        <Route index element={user?.role === 'SALESPERSON' ? <SalespersonWorkspacePage /> : <DashboardPage />} />
+        <Route path="workspace" element={<SalespersonWorkspacePage />} />
         <Route path="leads" element={<LeadsPage />} />
         <Route path="import" element={<ImportExcelPage />} />
         <Route path="import-history" element={<ImportHistoryPage />} />
@@ -58,7 +60,10 @@ function AppRoutes() {
         <Route path="recordings" element={<CallRecordingsPage />} />
         <Route path="follow-ups" element={<FollowUpsPage />} />
         <Route path="analytics" element={<AnalyticsPage />} />
-        <Route path="team" element={<TeamPage />} />
+        <Route
+          path="team"
+          element={user?.role === 'SALESPERSON' ? <Navigate to="/" replace /> : <TeamPage />}
+        />
         <Route path="settings" element={<SettingsPage />} />
       </Route>
       <Route path="*" element={<Navigate to="/" replace />} />

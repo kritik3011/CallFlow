@@ -174,10 +174,10 @@ importsRouter.post('/preview', async (req: Request, res: Response, next: NextFun
       throw new AppError('No rows available to preview', 400, 'NO_DATA_ROWS');
     }
 
-    const targetOwnerId =
-      req.user!.role === UserRole.ADMIN || req.user!.canViewAllLeads
-        ? body.assignToUserId || req.user!.id
-        : req.user!.id;
+    const canAssignOther =
+      req.user!.role !== UserRole.SALESPERSON &&
+      (req.user!.role === UserRole.ADMIN || Boolean(req.user!.canViewAllLeads));
+    const targetOwnerId = canAssignOther ? body.assignToUserId || req.user!.id : req.user!.id;
 
     const summary = await evaluateImportRows(rows, body.mapping as ColumnMapping, targetOwnerId);
     res.json({
@@ -213,10 +213,10 @@ importsRouter.post('/error-report', async (req: Request, res: Response, next: Ne
       throw new AppError('No rows provided for error report', 400, 'NO_DATA_ROWS');
     }
 
-    const targetOwnerId =
-      req.user!.role === UserRole.ADMIN || req.user!.canViewAllLeads
-        ? body.assignToUserId || req.user!.id
-        : req.user!.id;
+    const canAssignOther =
+      req.user!.role !== UserRole.SALESPERSON &&
+      (req.user!.role === UserRole.ADMIN || Boolean(req.user!.canViewAllLeads));
+    const targetOwnerId = canAssignOther ? body.assignToUserId || req.user!.id : req.user!.id;
 
     const summary = await evaluateImportRows(rows, body.mapping as ColumnMapping, targetOwnerId);
     const buffer = await generateErrorReportWorkbook(summary.errors);
@@ -256,8 +256,8 @@ importsRouter.post('/commit', async (req: Request, res: Response, next: NextFunc
     if (
       body.assignToUserId &&
       body.assignToUserId !== req.user!.id &&
-      req.user!.role !== UserRole.ADMIN &&
-      !req.user!.canViewAllLeads
+      (req.user!.role === UserRole.SALESPERSON ||
+        (req.user!.role !== UserRole.ADMIN && !req.user!.canViewAllLeads))
     ) {
       throw new AppError('You can only assign imported leads to your own sheet', 403, 'FORBIDDEN');
     }
@@ -289,7 +289,9 @@ importsRouter.get('/history', async (req: Request, res: Response, next: NextFunc
     const pageSize = Math.min(100, Math.max(1, Number(req.query.pageSize || 20)));
     const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
 
-    const canViewAllHistory = req.user!.role === UserRole.ADMIN || Boolean(req.user!.canViewAllLeads);
+    const canViewAllHistory =
+      req.user!.role !== UserRole.SALESPERSON &&
+      (req.user!.role === UserRole.ADMIN || Boolean(req.user!.canViewAllLeads));
     const where = {
       ...(!canViewAllHistory ? { importedById: req.user!.id } : {}),
       ...(search
@@ -342,7 +344,11 @@ importsRouter.get('/history/:id/error-report', async (req: Request, res: Respons
       throw new AppError('Import history record not found', 404, 'NOT_FOUND');
     }
 
-    if (req.user!.role !== UserRole.ADMIN && !req.user!.canViewAllLeads && record.importedById !== req.user!.id) {
+    if (
+      (req.user!.role === UserRole.SALESPERSON ||
+        (req.user!.role !== UserRole.ADMIN && !req.user!.canViewAllLeads)) &&
+      record.importedById !== req.user!.id
+    ) {
       throw new AppError('Forbidden', 403, 'FORBIDDEN');
     }
 

@@ -10,7 +10,7 @@ followUpsRouter.use(requireAuth);
 
 function followUpScope(user: Express.Request['user'], forcePersonal = false): Prisma.FollowUpWhereInput {
   if (!user) return {};
-  if (forcePersonal) return { assignedToId: user.id };
+  if (forcePersonal || user.role === UserRole.SALESPERSON) return { assignedToId: user.id };
   if (user.role === UserRole.ADMIN || user.canViewAllLeads) {
     return {};
   }
@@ -34,6 +34,7 @@ followUpsRouter.get('/', async (req: Request, res: Response, next: NextFunction)
       ...followUpScope(req.user, scopeMine),
       ...(!scopeMine &&
       assignedToId &&
+      req.user!.role !== UserRole.SALESPERSON &&
       (req.user!.role === UserRole.ADMIN || req.user!.canViewAllLeads)
         ? { assignedToId }
         : {}),

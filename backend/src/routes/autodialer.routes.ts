@@ -27,6 +27,7 @@ autoDialerRouter.use(requireAuth);
 
 function hasBroadCampaignAccess(req: Request): boolean {
   const user = req.user!;
+  if (user.role === UserRole.SALESPERSON) return false;
   return user.role === UserRole.ADMIN || Boolean(user.canViewAllLeads);
 }
 
@@ -124,7 +125,9 @@ async function resolveCandidateLeadIds(params: {
   filters?: z.infer<typeof filtersSchema>;
 }): Promise<string[]> {
   const user = params.req.user!;
-  const hasBroadLeadScope = user.role === UserRole.ADMIN || Boolean(user.canViewAllLeads);
+  const hasBroadLeadScope =
+    user.role !== UserRole.SALESPERSON &&
+    (user.role === UserRole.ADMIN || Boolean(user.canViewAllLeads));
 
   if (params.leadIds && params.leadIds.length > 0) {
     const requestedIds = params.allowDuplicateLeads

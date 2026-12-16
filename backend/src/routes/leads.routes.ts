@@ -18,7 +18,7 @@ export function buildLeadScopeWhere(
   forcePersonalScope = false
 ): Prisma.LeadWhereInput {
   if (!user) return {};
-  if (forcePersonalScope) {
+  if (forcePersonalScope || user.role === UserRole.SALESPERSON) {
     return { assignedToId: user.id };
   }
   if (user.role === UserRole.ADMIN || user.canViewAllLeads) {
@@ -29,7 +29,7 @@ export function buildLeadScopeWhere(
 
 function assertCanAccessLead(user: Express.Request['user'], assignedToId: string | null) {
   if (!user) throw new AppError('Authentication required', 401, 'UNAUTHORIZED');
-  if (user.role === UserRole.ADMIN || user.canViewAllLeads) return;
+  if (user.role !== UserRole.SALESPERSON && (user.role === UserRole.ADMIN || user.canViewAllLeads)) return;
   if (assignedToId !== user.id) {
     throw new AppError('You do not have permission to access this lead', 403, 'FORBIDDEN');
   }
@@ -71,6 +71,7 @@ function buildLeadQueryOptions(user: Express.Request['user'], query: Request['qu
   if (
     !scopeMine &&
     assignedToId &&
+    user!.role !== UserRole.SALESPERSON &&
     (user!.role === UserRole.ADMIN || user!.canViewAllLeads)
   ) {
     if (assignedToId === 'UNASSIGNED') {
@@ -188,7 +189,10 @@ leadsRouter.get('/summary', async (req: Request, res: Response, next: NextFuncti
   try {
     const scopeMine = req.query.scope === 'mine';
     const scopeWhere = buildLeadScopeWhere(req.user, scopeMine);
-    const isScopedUser = scopeMine || (req.user!.role !== UserRole.ADMIN && !req.user!.canViewAllLeads);
+    const isScopedUser =
+      scopeMine ||
+      req.user!.role === UserRole.SALESPERSON ||
+      (req.user!.role !== UserRole.ADMIN && !req.user!.canViewAllLeads);
     const callScopeWhere: Prisma.CallLogWhereInput = isScopedUser ? { userId: req.user!.id } : {};
     const followUpScopeWhere: Prisma.FollowUpWhereInput = isScopedUser ? { assignedToId: req.user!.id } : {};
 
@@ -317,18 +321,37 @@ leadsRouter.get('/export', async (req: Request, res: Response, next: NextFunctio
   }
 });
 
-leadsRouter.get('/catalogs', async (_req: Request, res: Response, next: NextFunction) => {
+leadsRouter.get('/catalogs', async (req: Request, res: Response, next: NextFunction) => {
   try {
+    const hasBroadScope =
+      req.user!.role !== UserRole.SALESPERSON &&
+      (req.user!.role === UserRole.ADMIN || Boolean(req.user!.canViewAllLeads));
+
     const [courses, sources, stages, users, tags] = await Promise.all([
-      prisma.course.findMany({ where: { isActive: true }, orderBy: { name: 'asc' } }),
-      prisma.leadSource.findMany({ where: { isActive: true }, orderBy: { name: 'asc' } }),
+      prisma.course.findMany({
+        where: {
+          isActive: true,
+          ...(!hasBroadScope ? { leads: { some: { assignedToId: req.user!.id } } } : {}),
+        },
+        orderBy: { name: 'asc' },
+      }),
+      prisma.leadSource.findMany({
+        where: {
+          isActive: true,
+          ...(!hasBroadScope ? { leads: { some: { assignedToId: req.user!.id } } } : {}),
+        },
+        orderBy: { name: 'asc' },
+      }),
       prisma.pipelineStage.findMany({ orderBy: { sortOrder: 'asc' } }),
       prisma.user.findMany({
-        where: { isActive: true },
+        where: hasBroadScope ? { isActive: true } : { id: req.user!.id },
         select: { id: true, name: true, email: true, role: true },
         orderBy: { name: 'asc' },
       }),
-      prisma.tag.findMany({ orderBy: { name: 'asc' } }),
+      prisma.tag.findMany({
+        where: !hasBroadScope ? { leads: { some: { lead: { assignedToId: req.user!.id } } } } : undefined,
+        orderBy: { name: 'asc' },
+      }),
     ]);
 
     res.json({

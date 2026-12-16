@@ -69,7 +69,21 @@ export function Layout() {
     return () => window.clearInterval(timer);
   }, [user]);
 
-  const currentNav = navItems.find((n) => (n.end ? location.pathname === n.to : location.pathname.startsWith(n.to)));
+  const visibleNavItems = navItems
+    .filter((item) => {
+      if (user?.role === 'SALESPERSON' && item.to === '/team') {
+        return false;
+      }
+      return true;
+    })
+    .map((item) => {
+      if (user?.role === 'SALESPERSON' && item.to === '/') {
+        return { ...item, label: 'My Workspace' };
+      }
+      return item;
+    });
+
+  const currentNav = visibleNavItems.find((n) => (n.end ? location.pathname === n.to : location.pathname.startsWith(n.to)));
 
   return (
     <div className="min-h-screen flex bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
@@ -86,7 +100,7 @@ export function Layout() {
         </div>
 
         <nav className="flex-1 p-3 space-y-1 overflow-y-auto">
-          {navItems.map((item) => {
+          {visibleNavItems.map((item) => {
             const Icon = item.icon;
             return (
               <NavLink

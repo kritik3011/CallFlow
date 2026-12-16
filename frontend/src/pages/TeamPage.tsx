@@ -132,7 +132,7 @@ export function TeamPage() {
             <span>Team & Role Permissions</span>
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            Salespeople only access their assigned leads unless "View All Leads" is granted by an Admin or Manager.
+            Salesperson accounts are always separated (personal uploaded &amp; admin-assigned leads only). Managers see their own sheet unless "Shared" is enabled.
           </p>
         </div>
 
@@ -224,6 +224,10 @@ export function TeamPage() {
                       {m.role === 'ADMIN' ? (
                         <span className="px-2.5 py-1 rounded-full text-[11px] font-semibold bg-indigo-100 text-indigo-700 dark:bg-indigo-500/20 dark:text-indigo-300">
                           Full Admin Access
+                        </span>
+                      ) : m.role === 'SALESPERSON' ? (
+                        <span className="px-2.5 py-1 rounded-full text-[11px] font-semibold bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300">
+                          Separated (Own Sheet Only)
                         </span>
                       ) : (
                         <button

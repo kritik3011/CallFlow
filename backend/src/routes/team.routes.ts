@@ -14,7 +14,7 @@ teamRouter.get('/users', async (req: Request, res: Response, next: NextFunction)
   try {
     const isPrivileged = req.user!.role === UserRole.ADMIN || req.user!.role === UserRole.MANAGER;
     const users = await prisma.user.findMany({
-      where: isPrivileged ? undefined : { isActive: true },
+      where: isPrivileged ? undefined : { id: req.user!.id },
       orderBy: [{ role: 'asc' }, { name: 'asc' }],
       select: {
         id: true,
@@ -73,7 +73,7 @@ teamRouter.post(
           passwordHash,
           role: body.role,
           phone: body.phone?.trim() || null,
-          canViewAllLeads: body.canViewAllLeads,
+          canViewAllLeads: body.role === UserRole.SALESPERSON ? false : body.canViewAllLeads,
         },
         select: {
           id: true,
@@ -125,12 +125,13 @@ teamRouter.patch(
         }
       }
 
+      const targetRole = body.role ?? target.role;
       const passwordHash = body.password ? await hashPassword(body.password) : undefined;
       const nextCanViewAll =
-        body.canViewAllLeads !== undefined
-          ? body.canViewAllLeads
-          : body.role === UserRole.SALESPERSON
-            ? false
+        targetRole === UserRole.SALESPERSON
+          ? false
+          : body.canViewAllLeads !== undefined
+            ? body.canViewAllLeads
             : undefined;
       const updated = await prisma.user.update({
         where: { id: targetId },
